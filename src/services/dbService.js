@@ -2074,7 +2074,7 @@ export async function dbGetBatchHistoryData(batchId) {
   }
 }
 
-// APP VERSION CONFIG (In-App Update Popup check from Firebase Realtime DB `appVersion` node)
+// APP VERSION CONFIG (In-App Update Popup check from Firebase Realtime DB)
 export async function dbGetAppVersionConfig() {
   try {
     const snap = await cloudGet('appVersion');
@@ -2084,6 +2084,20 @@ export async function dbGetAppVersionConfig() {
     }
   } catch (err) {
     console.warn('dbGetAppVersionConfig notice:', err?.message || err);
+  }
+  return null;
+}
+
+// LIVE WEB BUNDLE UPDATE CONFIG (Self-hosted OTA via @capgo/capacitor-updater, Firebase `webUpdate` node)
+export async function dbGetWebUpdateConfig() {
+  try {
+    const snap = await cloudGet('webUpdate');
+    if (snap.exists()) {
+      const val = snap.val();
+      return val && typeof val === 'object' ? val : null;
+    }
+  } catch (err) {
+    console.warn('dbGetWebUpdateConfig notice:', err?.message || err);
   }
   return null;
 }

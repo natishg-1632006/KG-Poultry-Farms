@@ -7,6 +7,10 @@
     "androidScheme": "https"
   },
   "plugins": {
+    "CapacitorUpdater": {
+      "autoUpdate": false,
+      "resetWhenUpdate": true
+    },
     "GoogleAuth": {
       "scopes": ["profile", "email"],
       "serverClientId": "951648043399-gcuds69dffohrmsinjb7qm58c3smuns8.apps.googleusercontent.com",

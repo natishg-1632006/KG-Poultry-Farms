@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { getDisplayAppVersion } from './AppUpdateModal';
 import {
   LayoutDashboard,
   Users,
@@ -258,7 +259,7 @@ export const Sidebar = ({ isOpen, onClose }) => {
                 </div>
               </div>
               <span className="shrink-0 rounded-full border border-emerald-200/80 bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">
-                v1.1.0
+                v{getDisplayAppVersion()}
               </span>
             </div>
           </div>
