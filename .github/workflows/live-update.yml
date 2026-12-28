@@ -1,0 +1,150 @@
+name: Auto Publish Live Update
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.js'
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Optional release notes shown to farmers'
+        required: false
+        type: string
+      force_update:
+        description: 'Require farmers to update immediately'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish-live-update:
+    runs-on: ubuntu-latest
+    env:
+      FIREBASE_DB_URL: https://kg-poultry-farms-default-rtdb.firebaseio.com
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Compute next update version & create zip bundle
+        id: meta
+        env:
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          INPUT_FORCE: ${{ github.event.inputs.force_update }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+
+            (async () => {
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const appVerFile = fs.readFileSync("src/constants/appVersion.js", "utf8");
+              const match = appVerFile.match(/APP_VERSION_CODE\s*=\s*(\d+)/);
+              const baseNativeCode = match ? Number(match[1]) : 1;
+
+              let remoteCode = 0;
+              try {
+                const res = await fetch(`${process.env.FIREBASE_DB_URL}/webUpdate/versionCode.json`);
+                if (res.ok) {
+                  const val = await res.json();
+                  if (Number.isFinite(Number(val))) remoteCode = Number(val);
+                }
+              } catch (e) {
+                console.warn("Could not read existing remote versionCode, falling back:", e.message);
+              }
+
+              const nextCode = Math.max(baseNativeCode, remoteCode) + 1;
+              const versionName = `${pkg.version}.${nextCode}`;
+              const tag = `live-v${versionName}`;
+              const zipName = `kg-web-v${versionName}.zip`;
+
+              const rawNotes = (process.env.INPUT_NOTES || "").trim() || execSync("git log -1 --pretty=%s").toString().trim();
+              const forceUpdate = process.env.INPUT_FORCE === "true";
+
+              const out = process.env.GITHUB_OUTPUT;
+              fs.appendFileSync(out, `version_code=${nextCode}\n`);
+              fs.appendFileSync(out, `version_name=${versionName}\n`);
+              fs.appendFileSync(out, `tag=${tag}\n`);
+              fs.appendFileSync(out, `zip_name=${zipName}\n`);
+              fs.appendFileSync(out, `force_update=${forceUpdate}\n`);
+              fs.appendFileSync(out, `release_notes<<EOF\n${rawNotes}\nEOF\n`);
+
+              console.log(`Prepared live update: ${versionName} (code ${nextCode})`);
+            })();
+          '
+          ZIP_NAME=$(grep '^zip_name=' "$GITHUB_OUTPUT" | cut -d= -f2-)
+          cd dist && zip -r "../$ZIP_NAME" . && cd ..
+          ls -lh "$ZIP_NAME"
+
+      - name: Publish GitHub Release with web bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          gh release create "$TAG" "$ZIP_NAME" \
+            --title "Live Update v$VERSION_NAME" \
+            --notes "$RELEASE_NOTES"
+
+      - name: Update Firebase webUpdate node
+        env:
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+          FORCE_UPDATE: ${{ steps.meta.outputs.force_update }}
+        run: |
+          node -e '
+            (async () => {
+              const bundleUrl = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/${process.env.ZIP_NAME}`;
+              const payload = {
+                versionCode: Number(process.env.VERSION_CODE),
+                versionName: process.env.VERSION_NAME,
+                bundleUrl,
+                releaseNotes: process.env.RELEASE_NOTES,
+                forceUpdate: process.env.FORCE_UPDATE === "true",
+                updatedAt: new Date().toISOString()
+              };
+
+              const res = await fetch(`${process.env.FIREBASE_DB_URL}/webUpdate.json`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+              });
+
+              if (!res.ok) {
+                throw new Error(`Firebase PUT failed: ${res.status} ${await res.text()}`);
+              }
+
+              console.log("Updated Firebase webUpdate:", payload);
+            })();
+          '
