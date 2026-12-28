@@ -100,6 +100,9 @@ jobs:
           '
           ZIP_NAME=$(grep '^zip_name=' "$GITHUB_OUTPUT" | cut -d= -f2-)
           cd dist && zip -r "../$ZIP_NAME" . && cd ..
+          CHECKSUM=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
+          echo "checksum=$CHECKSUM" >> "$GITHUB_OUTPUT"
+          echo "SHA-256 checksum: $CHECKSUM"
           ls -lh "$ZIP_NAME"
 
       - name: Publish GitHub Release with web bundle
@@ -120,6 +123,7 @@ jobs:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           TAG: ${{ steps.meta.outputs.tag }}
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          CHECKSUM: ${{ steps.meta.outputs.checksum }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
           FORCE_UPDATE: ${{ steps.meta.outputs.force_update }}
         run: |
@@ -130,6 +134,7 @@ jobs:
                 versionCode: Number(process.env.VERSION_CODE),
                 versionName: process.env.VERSION_NAME,
                 bundleUrl,
+                checksum: process.env.CHECKSUM,
                 releaseNotes: process.env.RELEASE_NOTES,
                 forceUpdate: process.env.FORCE_UPDATE === "true",
                 updatedAt: new Date().toISOString()

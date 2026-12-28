@@ -25,11 +25,13 @@ $distPath = Join-Path $PSScriptRoot "..\dist\*"
 Compress-Archive -Path $distPath -DestinationPath $zipPath -Force
 
 $item = Get-Item $zipPath
+$checksum = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
 Write-Host ""
 Write-Host "Live update bundle ready!" -ForegroundColor Green
-Write-Host "File : $($item.FullName)"
-Write-Host "Size : $([math]::Round($item.Length / 1MB, 2)) MB"
+Write-Host "File     : $($item.FullName)"
+Write-Host "Size     : $([math]::Round($item.Length / 1MB, 2)) MB"
+Write-Host "Checksum : $checksum"
 Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "1. Upload $($item.Name) to Firebase Storage / GitHub Releases."
-Write-Host "2. In Firebase Realtime DB, update 'webUpdate' with a higher versionCode, versionName '$VersionName', and the direct bundleUrl."
+Write-Host "2. In Firebase Realtime DB, update 'webUpdate' with a higher versionCode, versionName '$VersionName', bundleUrl, and checksum '$checksum'."

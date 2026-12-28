@@ -57,10 +57,16 @@ function withTimeout(promise, ms = DEFAULT_TIMEOUT_MS) {
 
 // Resilient Cloud Getter: Ultra-fast HTTPS REST first (~200ms on mobile), with Firebase SDK fallback
 export async function cloudGet(path, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  if (IS_TEST_ENV) {
+    return {
+      exists: () => false,
+      val: () => null
+    };
+  }
   const cleanPath = path.startsWith('/') ? path.slice(1) : path;
 
   // 1. Direct HTTPS REST API with cache-busting (never returns stale browser/WebView cache)
-  if (!IS_TEST_ENV && typeof fetch === 'function') {
+  if (typeof fetch === 'function') {
     try {
       const url = `${FIREBASE_REST_BASE}/${cleanPath}.json?_t=${Date.now()}`;
       const response = await fetch(url, {
@@ -101,10 +107,11 @@ export async function cloudGet(path, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
 // Resilient Cloud Setter: Immediate HTTPS REST PUT + Firebase SDK
 export async function cloudSet(path, value, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  if (IS_TEST_ENV) return;
   const cleanPath = path.startsWith('/') ? path.slice(1) : path;
 
   // 1. REST PUT
-  if (!IS_TEST_ENV && typeof fetch === 'function') {
+  if (typeof fetch === 'function') {
     try {
       const url = `${FIREBASE_REST_BASE}/${cleanPath}.json`;
       await fetch(url, {
@@ -124,10 +131,11 @@ export async function cloudSet(path, value, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
 // Resilient Cloud Remover: Immediate HTTPS REST DELETE + Firebase SDK
 export async function cloudRemove(path, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  if (IS_TEST_ENV) return;
   const cleanPath = path.startsWith('/') ? path.slice(1) : path;
 
   // 1. REST DELETE
-  if (!IS_TEST_ENV && typeof fetch === 'function') {
+  if (typeof fetch === 'function') {
     try {
       const url = `${FIREBASE_REST_BASE}/${cleanPath}.json`;
       await fetch(url, {
@@ -145,10 +153,11 @@ export async function cloudRemove(path, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
 // Resilient Cloud Updater: Immediate HTTPS REST PATCH + Firebase SDK
 export async function cloudUpdate(path, updates, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  if (IS_TEST_ENV) return;
   const cleanPath = path && path.startsWith('/') ? path.slice(1) : (path || '');
 
   // 1. REST PATCH
-  if (!IS_TEST_ENV && typeof fetch === 'function') {
+  if (typeof fetch === 'function') {
     try {
       const url = cleanPath ? `${FIREBASE_REST_BASE}/${cleanPath}.json` : `${FIREBASE_REST_BASE}/.json`;
       await fetch(url, {

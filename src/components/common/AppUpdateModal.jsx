@@ -152,10 +152,11 @@ export const AppUpdateModal = () => {
         await CapacitorUpdater.set(bundle);
       } catch (err) {
         console.error('Live update failed:', err);
+        const detail = err?.message ? ` (${err.message})` : '';
         setErrorMsg(
           language === 'ta'
-            ? 'புதுப்பிப்பைப் பதிவிறக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.'
-            : 'Download failed. Please check your internet connection and try again.'
+            ? `புதுப்பிப்பைப் பதிவிறக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.${detail}`
+            : `Download failed. Please check your internet connection and try again.${detail}`
         );
         setUpdating(false);
         setStatusText('');
