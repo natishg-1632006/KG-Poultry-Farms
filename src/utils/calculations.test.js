@@ -5,12 +5,18 @@ import {
   calculateBoxSetWeights,
   validateRecordDate,
   calculateDayOfBatch,
+  getBatchStartDate,
+  addDaysToDateStr,
   deductFeedStock,
   generateBatchNumber,
   generateBatchName,
   calculateFCR,
   calculateActiveBatchFCR,
-  sortBatchesDescending
+  calculateCFCR,
+  sortBatchesDescending,
+  normalizeTraderKey,
+  calculateBatchFinancialSummary,
+  formatINR
 } from './calculations';
 
 describe('Calculations Utility Tests', () => {
@@ -66,12 +72,40 @@ describe('Calculations Utility Tests', () => {
       expect(res.valid).toBe(false);
       expect(res.message).toBe('Future dates are not allowed.');
     });
+
+    it('uses explicit startDate when provided (allows Day 1 on startDate, rejects earlier)', () => {
+      expect(validateRecordDate('2026-09-03', '2026-09-01', '2026-09-13', '2026-09-03').valid).toBe(true);
+      const before = validateRecordDate('2026-09-02', '2026-09-01', '2026-09-13', '2026-09-03');
+      expect(before.valid).toBe(false);
+      expect(before.message).toBe('Daily record entries start from Day 1 (2026-09-03).');
+      // Allows startDate equal to chickArrivalDate
+      expect(validateRecordDate('2026-09-01', '2026-09-01', '2026-09-13', '2026-09-01').valid).toBe(true);
+    });
+  });
+
+  describe('getBatchStartDate & addDaysToDateStr', () => {
+    it('adds days safely without timezone drift', () => {
+      expect(addDaysToDateStr('2026-08-31', 1)).toBe('2026-09-01');
+      expect(addDaysToDateStr('2026-12-31', 1)).toBe('2027-01-01');
+    });
+
+    it('prefers explicit startDate over arrivalDate + 1', () => {
+      expect(getBatchStartDate({ chickArrivalDate: '2026-09-01', startDate: '2026-09-04' })).toBe('2026-09-04');
+      expect(getBatchStartDate({ chickArrivalDate: '2026-09-01' })).toBe('2026-09-02');
+      expect(getBatchStartDate(null)).toBeNull();
+    });
   });
 
   describe('calculateDayOfBatch', () => {
     it('calculates day index correctly with next day as Day 1', () => {
       expect(calculateDayOfBatch('2026-08-04', '2026-08-05')).toBe(1);
       expect(calculateDayOfBatch('2026-08-04', '2026-08-10')).toBe(6);
+    });
+
+    it('calculates day index using explicit startDate as Day 1', () => {
+      expect(calculateDayOfBatch('2026-08-04', '2026-08-06', '2026-08-06')).toBe(1);
+      expect(calculateDayOfBatch('2026-08-04', '2026-08-10', '2026-08-06')).toBe(5);
+      expect(calculateDayOfBatch('2026-08-04', '2026-08-04', '2026-08-04')).toBe(1);
     });
   });
 
@@ -149,6 +183,21 @@ describe('Calculations Utility Tests', () => {
       // Completed batch with dispatches: 13,860 kg feed / 8300 kg dispatched = 13860 / 8300 = 1.67
       expect(calculateActiveBatchFCR(13860, 2230, 0, 8300, true)).toBe(1.67);
     });
+
+    it('calculates CFCR standardized to 2.0 kg with 0.25 correction factor', () => {
+      // Heavier than 2.0 kg (2.1 kg): 1.60 + (2.0 - 2.1) * 0.25 = 1.575
+      expect(calculateCFCR(1.60, 2.1)).toBe(1.575);
+      // Accepts avg weight in grams
+      expect(calculateCFCR(1.60, 2100)).toBe(1.575);
+      // Lighter than 2.0 kg (1.8 kg): 1.60 + (2.0 - 1.8) * 0.25 = 1.65
+      expect(calculateCFCR(1.60, 1.8)).toBe(1.65);
+      // Exact 2.0 kg: CFCR equals FCR
+      expect(calculateCFCR(1.60, 2000)).toBe(1.6);
+      // Invalid inputs
+      expect(calculateCFCR(0, 2000)).toBeNull();
+      expect(calculateCFCR(null, 2000)).toBeNull();
+      expect(calculateCFCR(1.60, 0)).toBeNull();
+    });
   });
 
   describe('sortBatchesDescending', () => {
@@ -171,6 +220,57 @@ describe('Calculations Utility Tests', () => {
 
       const sorted = sortBatchesDescending([batch2, batch6, batch4]);
       expect(sorted.map(b => b.id)).toEqual(['b6', 'b4', 'b2']);
+    });
+  });
+
+  describe('normalizeTraderKey', () => {
+    it('merges trader names differing only in whitespace, casing, or plural suffix', () => {
+      const k1 = normalizeTraderKey('Ramesh broiler');
+      expect(normalizeTraderKey('Ramesh broiler ')).toBe(k1);
+      expect(normalizeTraderKey('  ramesh   broiler')).toBe(k1);
+      expect(normalizeTraderKey('Ramesh broilers')).toBe(k1);
+      expect(normalizeTraderKey('RAMESH BROILERS ')).toBe(k1);
+      expect(normalizeTraderKey('Venkatesh chicken shop')).not.toBe(k1);
+    });
+  });
+
+  describe('calculateBatchFinancialSummary & formatINR', () => {
+    it('calculates total income, expense, net profit, and per-kg rates', () => {
+      const entries = [
+        { type: 'income', category: 'Final Amount Given by Company', amount: 100000 },
+        { type: 'income', category: 'Manure', amount: 5000 },
+        { type: 'expense', category: 'Brooding', amount: 40000 },
+        { type: 'expense', category: 'Coco Peat', amount: 15000 }
+      ];
+      const summary = calculateBatchFinancialSummary(entries, 1000);
+      expect(summary.totalIncome).toBe(105000);
+      expect(summary.totalExpense).toBe(55000);
+      expect(summary.companyAmount).toBe(100000);
+      expect(summary.companyPricePerKg).toBe(100); // Strictly Final Amount Given by Company ÷ 1000 kg
+      expect(summary.netProfit).toBe(50000);
+      expect(summary.pricePerKg).toBe(105);
+      expect(summary.expensePerKg).toBe(55);
+      expect(summary.profitPerKg).toBe(50);
+      expect(summary.incomeCount).toBe(2);
+      expect(summary.expenseCount).toBe(2);
+    });
+
+    it('handles loss and zero dispatched weight safely', () => {
+      const entries = [
+        { type: 'income', amount: 20000 },
+        { type: 'expense', amount: 35000 }
+      ];
+      const summary = calculateBatchFinancialSummary(entries, 0);
+      expect(summary.netProfit).toBe(-15000);
+      expect(summary.pricePerKg).toBeNull();
+      expect(summary.expensePerKg).toBeNull();
+      expect(summary.profitPerKg).toBeNull();
+    });
+
+    it('formats Indian rupees cleanly including negatives and decimals', () => {
+      expect(formatINR(125000)).toBe('₹1,25,000');
+      expect(formatINR(-15000)).toBe('-₹15,000');
+      expect(formatINR(92.5, true)).toBe('₹92.50');
     });
   });
 });

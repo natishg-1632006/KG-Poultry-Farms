@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
@@ -37,6 +37,9 @@ import {
   Calendar,
   Layers,
   ArrowLeft,
+  ArrowRight,
+  Bird,
+  Feather,
   X,
   AlertCircle,
   Filter,
@@ -54,6 +57,8 @@ export const DispatchPage = () => {
   // Navigation & View mode
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'detail'
   const [activeDispatch, setActiveDispatch] = useState(null);
+  const activeDispatchIdRef = useRef(null);
+  activeDispatchIdRef.current = activeDispatch?.id || null;
   const [boxSets, setBoxSets] = useState([]);
   const [setFilter, setSetFilter] = useState('all'); // 'all' | 'pending' | 'loaded'
   const [setSortBy, setSetSortBy] = useState('pending_first'); // 'pending_first' | 'last_updated' | 'box_asc' | 'box_desc' | 'boxes_count' | 'weight_desc'
@@ -150,8 +155,8 @@ export const DispatchPage = () => {
       });
       setAllBoxSetsMap(setsMap);
 
-      if (activeDispatch) {
-        const updatedActive = filtered.find(d => d.id === activeDispatch.id);
+      if (activeDispatchIdRef.current) {
+        const updatedActive = filtered.find(d => d.id === activeDispatchIdRef.current);
         if (updatedActive) {
           setActiveDispatch(updatedActive);
           setBoxSets(setsMap[updatedActive.id] || []);
@@ -168,9 +173,13 @@ export const DispatchPage = () => {
     try {
       const list = await dbGetBoxSets(dId);
       const currentSets = list || [];
-      setBoxSets(currentSets);
 
       setAllBoxSetsMap(prev => ({ ...prev, [dId]: currentSets }));
+
+      // Guard against stale async responses after switching or creating another dispatch
+      if (activeDispatchIdRef.current !== dId) return;
+
+      setBoxSets(currentSets);
 
       const disp = targetDispatch || activeDispatch;
       const currentWeighedBoxes = currentSets.reduce((acc, s) => acc + (Number(s.boxesInSet) || 1), 0);
@@ -196,7 +205,12 @@ export const DispatchPage = () => {
 
   const handleOpenNewDispatch = () => {
     if (isReadOnly) return;
+    activeDispatchIdRef.current = null;
     setActiveDispatch(null);
+    setBoxSets([]);
+    setEditingBoxSetId(null);
+    setSetFilter('all');
+    setShowSetForm(false);
     setDispatchHeader({
       vehicleName: '',
       vehicleNumber: '',
@@ -214,7 +228,9 @@ export const DispatchPage = () => {
   }, [activeDispatch, viewMode, selectedBatchId]);
 
   const handleOpenVehicleDetailPage = async (dispatch) => {
+    activeDispatchIdRef.current = dispatch.id;
     setActiveDispatch(dispatch);
+    setBoxSets(allBoxSetsMap[dispatch.id] || dispatch.boxSets || []);
     setViewMode('detail');
     setShowSetForm(false);
     setEditingBoxSetId(null);
@@ -224,8 +240,10 @@ export const DispatchPage = () => {
   };
 
   const handleBackToGrid = () => {
+    activeDispatchIdRef.current = null;
     setViewMode('grid');
     setActiveDispatch(null);
+    setBoxSets([]);
     setShowSetForm(false);
     setEditingBoxSetId(null);
     setSetFilter('all');
@@ -252,7 +270,9 @@ export const DispatchPage = () => {
           return next;
         });
         if (activeDispatch?.id === dId) {
+          activeDispatchIdRef.current = null;
           setActiveDispatch(null);
+          setBoxSets([]);
           setViewMode('grid');
         }
         setSuccessMsg('Vehicle dispatch card deleted.');
@@ -275,21 +295,52 @@ export const DispatchPage = () => {
     if (!selectedBatch || isReadOnly) return;
 
     try {
+      const isEditing = Boolean(activeDispatch?.id);
       const newTotalBoxes = Number(dispatchHeader.totalBoxCount);
-      const dSets = (activeDispatch?.id ? allBoxSetsMap[activeDispatch.id] : null) || boxSets || [];
+      const oldTotalBoxes = isEditing ? Number(activeDispatch.totalBoxCount || 0) : 0;
+      const boxCountIncreased = isEditing && newTotalBoxes > oldTotalBoxes;
+      const newPerBox = Number(dispatchHeader.chickenCountPerBox);
+      const oldPerBox = isEditing ? Number(activeDispatch.chickenCountPerBox) : newPerBox;
+      const perBoxChanged = isEditing && newPerBox > 0 && newPerBox !== oldPerBox;
+
+      const rawSets = isEditing
+        ? (allBoxSetsMap[activeDispatch.id] || activeDispatch.boxSets || [])
+        : [];
+
+      // Sync bird count on all pending (empty-weight-only) box sets when Birds Per Box changes
+      const changedPendingSets = [];
+      const dSets = rawSets.map((s) => {
+        const isPending = !s.loadedWeight || Number(s.loadedWeight) <= 0;
+        if (perBoxChanged && isPending) {
+          const boxes = Number(s.boxesInSet) || 1;
+          const nextChickenCount = boxes * newPerBox;
+          if (Number(s.chickenCount) !== nextChickenCount) {
+            const updatedSet = {
+              ...s,
+              chickenCount: nextChickenCount,
+              savedAt: new Date().toISOString()
+            };
+            changedPendingSets.push(updatedSet);
+            return updatedSet;
+          }
+        }
+        return s;
+      });
+
       const loadedSets = dSets.filter(s => Number(s.loadedWeight) > 0);
       const combinedLoadedBoxes = loadedSets.reduce((acc, s) => acc + (Number(s.boxesInSet) || 1), 0);
       const calculatedStatus = (newTotalBoxes > 0 && combinedLoadedBoxes >= newTotalBoxes && loadedSets.length > 0) ? 'Completed' : 'In Progress';
 
       const payload = {
-        id: activeDispatch?.id || `disp-${Date.now()}`,
+        ...(isEditing ? activeDispatch : {}),
+        id: isEditing ? activeDispatch.id : `disp-${Date.now()}`,
         ...dispatchHeader,
         batchId: selectedBatch.id,
         totalBoxCount: newTotalBoxes,
-        chickenCountPerBox: Number(dispatchHeader.chickenCountPerBox),
-        totalChickenCount: newTotalBoxes * Number(dispatchHeader.chickenCountPerBox),
-        totalWeight: activeDispatch?.totalWeight || 0,
-        averageWeight: activeDispatch?.averageWeight || 0,
+        chickenCountPerBox: newPerBox,
+        totalChickenCount: newTotalBoxes * newPerBox,
+        totalWeight: isEditing ? (activeDispatch.totalWeight || 0) : 0,
+        averageWeight: isEditing ? (activeDispatch.averageWeight || 0) : 0,
         status: calculatedStatus,
         boxSets: dSets
       };
@@ -304,10 +355,18 @@ export const DispatchPage = () => {
         }
         return [payload, ...prev];
       });
+      activeDispatchIdRef.current = payload.id;
+      setAllBoxSetsMap(prev => ({ ...prev, [payload.id]: dSets }));
+      setBoxSets(dSets);
       setActiveDispatch(payload);
+      setEditingBoxSetId(null);
+      setSetFilter('all');
       setShowHeaderForm(false);
       setViewMode('detail');
-      setSuccessMsg(`Vehicle ${payload.vehicleNumber} setup updated! Target box count: ${payload.totalBoxCount} boxes.`);
+      const syncNote = changedPendingSets.length > 0
+        ? ` Updated bird count on ${changedPendingSets.length} pending empty set(s) to ${newPerBox} birds/box.`
+        : '';
+      setSuccessMsg(`Vehicle ${payload.vehicleNumber} setup updated! Target box count: ${payload.totalBoxCount} boxes.${syncNote}`);
 
       // Pre-fill Create Set form
       const currentWeighedBoxes = dSets.reduce((acc, s) => acc + (Number(s.boxesInSet) || 1), 0);
@@ -322,10 +381,17 @@ export const DispatchPage = () => {
         loadedWeight: '',
         chickenCount: defaultBoxesInSet * perBoxCount
       });
-      setShowSetForm(true);
+
+      // Only open Create Box Set popup for a new dispatch or when Total Box Count was increased
+      if (!isEditing || (boxCountIncreased && remainingBoxes > 0)) {
+        setShowSetForm(true);
+      }
 
       // 2. Background Async DB Sync
-      dbSaveDispatch(payload).catch(err => console.error('Background dispatch header save error:', err));
+      Promise.all([
+        dbSaveDispatch(payload),
+        ...changedPendingSets.map(updatedSet => dbSaveBoxSet(payload.id, updatedSet))
+      ]).catch(err => console.error('Background dispatch header save error:', err));
       dbLogAuditEvent(
         activeDispatch ? 'DISPATCH_UPDATED' : 'DISPATCH_CREATED',
         `${activeDispatch ? 'Updated' : 'Created'} dispatch header for ${selectedBatch.batchNumber} (Vehicle: ${payload.vehicleNumber})`,
@@ -882,31 +948,46 @@ export const DispatchPage = () => {
                   const loadedPct = Math.min(100, Math.round((loadedBoxes / (d.totalBoxCount || 1)) * 100));
                   const isCompleted = checkIsDispatchCompleted(d);
 
+                  const formattedDate = (() => {
+                    if (!d.dispatchDate) return '—';
+                    const parsed = new Date(`${d.dispatchDate}T00:00:00`);
+                    if (isNaN(parsed.getTime())) return d.dispatchDate;
+                    return parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+                  })();
+
                   return (
                     <div
                       key={d.id}
                       onClick={() => handleOpenVehicleDetailPage(d)}
-                      className="group relative flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs transition-all hover:border-emerald-500 hover:shadow-md cursor-pointer"
+                      className={`group relative overflow-hidden flex flex-col justify-between rounded-2xl border bg-gradient-to-b p-4 sm:p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md cursor-pointer ${
+                        isCompleted
+                          ? 'border-emerald-200/80 from-emerald-50/75 via-white to-white hover:border-emerald-400'
+                          : 'border-amber-200/80 from-amber-50/70 via-white to-white hover:border-amber-400'
+                      }`}
                     >
-                      {/* Top Bar */}
-                      <div>
-                        <div className="border-b border-slate-100 pb-3 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors shrink-0">
-                                <Truck className="h-4 w-4" />
-                              </div>
-                              <Badge variant={isCompleted ? 'Completed' : 'In Progress'}>
-                                {isCompleted ? t('completed') : t('inProgress')}
-                              </Badge>
-                            </div>
+                      <div className="space-y-3.5">
+                        {/* Top Row: Status Pill (Left) + Actions & Vehicle Plate Pill (Right) */}
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+                              isCompleted
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : 'border-amber-200 bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            <span className={`h-1.5 w-1.5 rounded-full ${isCompleted ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                            <span>{isCompleted ? t('completed') : t('inProgress')}</span>
+                          </span>
 
+                          <div className="flex items-center gap-1.5 min-w-0">
                             {!isReadOnly && (
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-0.5">
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    activeDispatchIdRef.current = d.id;
                                     setActiveDispatch(d);
+                                    setBoxSets(allBoxSetsMap[d.id] || d.boxSets || []);
                                     setDispatchHeader({
                                       vehicleName: d.vehicleName || '',
                                       vehicleNumber: d.vehicleNumber || '',
@@ -918,117 +999,174 @@ export const DispatchPage = () => {
                                     });
                                     setShowHeaderForm(true);
                                   }}
-                                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800 transition-colors"
                                   title="Edit Vehicle Setup"
                                 >
                                   <Edit className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   onClick={(e) => handleDeleteDispatch(d, e)}
-                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-100 hover:text-rose-600 transition-colors"
                                   title="Delete Dispatch Card"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             )}
-                          </div>
 
-                          <div>
-                            <h3 className="font-black text-base text-slate-900 group-hover:text-emerald-700 transition-colors break-words leading-tight" title={d.vehicleName || d.vehicleNumber || 'Trader'}>
+                            <span
+                              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-2.5 py-1 text-[10px] sm:text-[11px] font-black tracking-wide text-white shadow-2xs whitespace-nowrap truncate max-w-[140px]"
+                              title={d.vehicleNumber || '—'}
+                            >
+                              <Truck className="h-3 w-3 shrink-0 text-emerald-300" />
+                              <span className="truncate">{d.vehicleNumber || '—'}</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Trader Name Header */}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3
+                              className="font-black text-base sm:text-lg text-slate-900 group-hover:text-emerald-700 transition-colors truncate leading-tight"
+                              title={d.vehicleName || d.vehicleNumber || 'Trader'}
+                            >
                               {d.vehicleName || d.vehicleNumber || 'Trader'}
                             </h3>
-                            <p className="text-xs font-semibold text-slate-500 mt-0.5">{t('vehicle')}: <span className="text-slate-700 font-bold">{d.vehicleNumber}</span></p>
+                            <Feather className="h-4 w-4 shrink-0 text-emerald-600" />
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-500 mt-0.5 truncate">
+                            {language === 'ta' ? 'பிராய்லர் எடை & அனுப்புதல் பணி' : 'Broiler Weighing & Dispatch Job'}
+                          </p>
+                        </div>
+
+                        {/* 3-Column Driver / Phone / Date Strip */}
+                        <div className="grid grid-cols-3 gap-2 border-t border-slate-100 pt-2.5 text-[11px]">
+                          <div className="min-w-0">
+                            <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                              {t('driver')}
+                            </span>
+                            <span className="mt-0.5 flex items-center gap-1 font-bold text-slate-800 truncate" title={d.driverName || '—'}>
+                              <UserCheck className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="truncate">{d.driverName || '—'}</span>
+                            </span>
+                          </div>
+
+                          <div className="min-w-0">
+                            <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                              {t('phone')}
+                            </span>
+                            <span className="mt-0.5 flex items-center gap-1 font-bold text-slate-800 truncate" title={d.driverMobileNumber || '—'}>
+                              <Phone className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="truncate">{d.driverMobileNumber || '—'}</span>
+                            </span>
+                          </div>
+
+                          <div className="min-w-0">
+                            <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                              {t('date')}
+                            </span>
+                            <span className="mt-0.5 flex items-center gap-1 font-bold text-slate-800 truncate" title={d.dispatchDate || '—'}>
+                              <Calendar className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="truncate">{formattedDate}</span>
+                            </span>
                           </div>
                         </div>
 
-                        {/* Driver & Details */}
-                        <div className="py-2.5 space-y-1 text-xs text-slate-600">
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400 font-medium flex items-center gap-1">
-                              <UserCheck className="h-3.5 w-3.5" /> {t('driver')}:
-                            </span>
-                            <span className="font-bold text-slate-800">{d.driverName || '—'}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400 font-medium flex items-center gap-1">
-                              <Phone className="h-3.5 w-3.5" /> {t('phone')}:
-                            </span>
-                            <span className="font-semibold text-slate-700">{d.driverMobileNumber || '—'}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400 font-medium flex items-center gap-1">
-                              <Calendar className="h-3.5 w-3.5" /> {t('date')}:
-                            </span>
-                            <span className="font-medium text-slate-700">{d.dispatchDate}</span>
-                          </div>
-                        </div>
-
-                        {/* Dual Progress Bars: Empty Weight & Loaded Weight */}
-                        <div className="rounded-xl bg-slate-50 p-2.5 border border-slate-100 space-y-2 my-1">
-                          {/* 1. Empty Weight Progress */}
+                        {/* Dual Progress Bars Box */}
+                        <div className="rounded-xl bg-slate-50/90 p-3 border border-slate-200/70 space-y-2.5">
+                          {/* Empty Weight Progress */}
                           <div className="space-y-1">
-                            <div className="flex justify-between text-xs font-bold">
-                              <span className="text-slate-600 flex items-center gap-1.5">
-                                <span className="h-2 w-2 rounded-full bg-amber-500"></span>
-                                <span>{t('emptyWeight')}</span>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                              <span className="text-slate-600 truncate">{t('emptyWeight')}</span>
+                              <span className="flex items-center gap-1 text-amber-600 whitespace-nowrap shrink-0">
+                                <span>{emptyBoxes} / {d.totalBoxCount} {t('boxes')} ({emptyPct}%)</span>
+                                {emptyPct >= 100 && <CheckCircle2 className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
                               </span>
-                              <span className="text-amber-700">{emptyBoxes} / {d.totalBoxCount} {t('boxes')} ({emptyPct}%)</span>
                             </div>
-                            <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                            <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
                               <div
-                                className="h-full bg-amber-500 transition-all duration-300"
+                                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-amber-500 transition-all duration-300"
                                 style={{ width: `${emptyPct}%` }}
-                              ></div>
+                              />
                             </div>
                           </div>
 
-                          {/* 2. Loaded Weight Progress */}
+                          {/* Loaded Weight Progress */}
                           <div className="space-y-1">
-                            <div className="flex justify-between text-xs font-bold">
-                              <span className="text-slate-600 flex items-center gap-1.5">
-                                <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
-                                <span>{t('loadedWeight')}</span>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                              <span className="text-slate-600 truncate">{t('loadedWeight')}</span>
+                              <span className="flex items-center gap-1 text-emerald-700 whitespace-nowrap shrink-0">
+                                <span>{loadedBoxes} / {d.totalBoxCount} {t('boxes')} ({loadedPct}%)</span>
+                                {loadedPct >= 100 && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
                               </span>
-                              <span className="text-emerald-700">{loadedBoxes} / {d.totalBoxCount} {t('boxes')} ({loadedPct}%)</span>
                             </div>
-                            <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                            <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
                               <div
-                                className="h-full bg-emerald-600 transition-all duration-300"
+                                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 transition-all duration-300"
                                 style={{ width: `${loadedPct}%` }}
-                              ></div>
+                              />
                             </div>
                           </div>
                         </div>
 
-                        {/* Key Metrics Grid */}
-                        <div className="grid grid-cols-3 gap-2 text-center py-2 border-t border-slate-100">
-                          <div className="bg-slate-50 p-1.5 rounded-xl border border-slate-100">
-                            <span className="text-[10px] sm:text-[9px] uppercase font-extrabold text-slate-500 block">{t('netWeight')}</span>
-                            <span className="text-sm sm:text-xs font-black text-slate-900">{totalWeight.toFixed(2)} kg</span>
+                        {/* 3-Column Metrics Row with Circular Icon Badges */}
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-2.5 py-2 shadow-2xs min-w-0">
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                              <Scale className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-slate-400 truncate">
+                                {t('netWeight')}
+                              </span>
+                              <span className="block text-xs font-black text-slate-900 leading-tight pb-0.5 truncate" title={`${totalWeight.toFixed(2)} kg`}>
+                                {totalWeight.toFixed(2)} kg
+                              </span>
+                            </div>
                           </div>
-                          <div className="bg-emerald-50 p-1.5 rounded-xl border border-emerald-100">
-                            <span className="text-[10px] sm:text-[9px] uppercase font-extrabold text-emerald-700 block">{t('birds')}</span>
-                            <span className="text-sm sm:text-xs font-black text-emerald-900">{totalBirds}</span>
+
+                          <div className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-2.5 py-2 shadow-2xs min-w-0">
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                              <Bird className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-emerald-700/80 truncate">
+                                {t('birds')}
+                              </span>
+                              <span className="block text-xs font-black text-emerald-950 leading-tight pb-0.5 truncate" title={`${totalBirds} ${t('birds')}`}>
+                                {totalBirds.toLocaleString()}
+                              </span>
+                            </div>
                           </div>
-                          <div className="bg-teal-50 p-1.5 rounded-xl border border-teal-100">
-                            <span className="text-[10px] sm:text-[9px] uppercase font-extrabold text-teal-700 block">{t('avgWeight')}</span>
-                            <span className="text-sm sm:text-xs font-black text-teal-900">{avgWeight} kg</span>
+
+                          <div className="flex items-center gap-2 rounded-xl border border-teal-200/80 bg-teal-50/50 px-2.5 py-2 shadow-2xs min-w-0">
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-100 text-teal-700">
+                              <Scale className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-teal-700/80 truncate">
+                                {t('avgWeight')}
+                              </span>
+                              <span className="block text-xs font-black text-teal-950 leading-tight pb-0.5 truncate" title={`${avgWeight} kg`}>
+                                {avgWeight} kg
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
 
-                      {/* CTA Button */}
+                      {/* Full-Width Primary CTA Button */}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           handleOpenVehicleDetailPage(d);
                         }}
-                        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-sm sm:text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-all cursor-pointer"
+                        className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 py-2.5 text-xs font-extrabold text-white shadow-sm shadow-emerald-700/20 hover:from-emerald-800 hover:to-teal-800 transition-all active:scale-[0.99] cursor-pointer"
                       >
-                        <Scale className="h-4 w-4" />
+                        <Scale className="h-4 w-4 shrink-0" />
                         <span>{t('openSetWeighing')} ({dSets.length} {t('sets')})</span>
-                        <ChevronRight className="h-4 w-4" />
+                        <ArrowRight className="h-4 w-4 shrink-0" />
                       </button>
                     </div>
                   );
@@ -1681,7 +1819,14 @@ export const DispatchPage = () => {
       {/* Vehicle Header Form Modal (Create / Edit Vehicle Card Setup) */}
       <Modal
         isOpen={showHeaderForm}
-        onClose={() => setShowHeaderForm(false)}
+        onClose={() => {
+          setShowHeaderForm(false);
+          if (viewMode === 'grid') {
+            activeDispatchIdRef.current = null;
+            setActiveDispatch(null);
+            setBoxSets([]);
+          }
+        }}
         title={activeDispatch ? (language === 'ta' ? `அனுப்புதலைத் திருத்து: ${activeDispatch.vehicleName || activeDispatch.vehicleNumber}` : `Edit Dispatch: ${activeDispatch.vehicleName || activeDispatch.vehicleNumber}`) : (language === 'ta' ? "புதிய வாகன அனுப்புதல் அமைவு" : "Setup New Dispatch Card")}
       >
         <form onSubmit={handleSaveDispatchHeader} className="space-y-3">
@@ -1773,7 +1918,14 @@ export const DispatchPage = () => {
           <div className="flex gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowHeaderForm(false)}
+              onClick={() => {
+                setShowHeaderForm(false);
+                if (viewMode === 'grid') {
+                  activeDispatchIdRef.current = null;
+                  setActiveDispatch(null);
+                  setBoxSets([]);
+                }
+              }}
               className="w-1/3 rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100"
             >
               {language === 'ta' ? 'ரத்து' : 'Cancel'}
@@ -1784,7 +1936,13 @@ export const DispatchPage = () => {
               className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition-colors"
             >
               <Save className="h-4 w-4" />
-              {saving ? (language === 'ta' ? 'சேமிக்கிறது...' : 'Saving Setup...') : activeDispatch ? (language === 'ta' ? 'அமைப்பைப் புதுப்பி' : 'Update Setup & Create Extra Set') : (language === 'ta' ? 'வாகனம் சேமி' : 'Save & Open Vehicle Page')}
+              {saving
+                ? (language === 'ta' ? 'சேமிக்கிறது...' : 'Saving Setup...')
+                : activeDispatch
+                ? (Number(dispatchHeader.totalBoxCount) > Number(activeDispatch.totalBoxCount || 0)
+                    ? (language === 'ta' ? 'அமைப்பைப் புதுப்பி & தொகுதி சேர்' : 'Update Setup & Create Extra Set')
+                    : (language === 'ta' ? 'அமைப்பைப் புதுப்பி' : 'Update Setup'))
+                : (language === 'ta' ? 'வாகனம் சேமி' : 'Save & Open Vehicle Page')}
             </button>
           </div>
         </form>

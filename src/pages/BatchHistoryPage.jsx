@@ -25,9 +25,13 @@ import {
   X,
   Download,
   Eye,
-  Activity
+  Activity,
+  Wallet,
+  Plus,
+  IndianRupee,
+  TrendingDown
 } from 'lucide-react';
-import { dbGetBatches, dbGetBatchHistoryData } from '../services/dbService';
+import { dbGetBatches, dbGetBatchHistoryData, dbSaveBatchFinance, dbDeleteBatchFinance } from '../services/dbService';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import { useLanguage } from '../context/LanguageContext';
 import { Modal } from '../components/common/Modal';
@@ -37,6 +41,17 @@ import { BatchReportModal, generateBatchReportPDF } from '../components/invoice/
 import { Capacitor } from '@capacitor/core';
 import { FEED_CONSUMPTION_TARGETS, AVERAGE_WEIGHT_TARGETS } from '../constants/companyTargets';
 import { scrollToTop } from '../utils/scroll';
+import { normalizeTraderKey, calculateDayOfBatch, formatINR } from '../utils/calculations';
+import { getFinanceCategoryLabel } from '../constants/financeCategories';
+import { FinanceEntryModal } from '../components/finance/FinanceEntryModal';
+import { ConfirmModal } from '../components/common/ConfirmModal';
+import { DashboardKpiCard } from '../components/common/DashboardKpiCard';
+import chicksBadge from '../assets/kpi/chicks-badge.jpg';
+import mortalityBadge from '../assets/kpi/mortality-badge.jpg';
+import feedBadge from '../assets/kpi/feed-badge.jpg';
+import weightBadge from '../assets/kpi/weight-badge.jpg';
+import fcrBadge from '../assets/kpi/fcr-badge.jpg';
+import cfcrBadge from '../assets/kpi/cfcr-badge.jpg';
 
 const ITEMS_PER_PAGE = 10;
 
@@ -168,6 +183,29 @@ export const BatchHistoryPage = () => {
   // Direct Batch Report Download state
   const [downloadingBatchPDF, setDownloadingBatchPDF] = useState(false);
 
+  // Batch Income & Expense modal state (editable even for completed batches)
+  const [financeModalOpen, setFinanceModalOpen] = useState(false);
+  const [financeModalType, setFinanceModalType] = useState('expense');
+  const [editingFinanceEntry, setEditingFinanceEntry] = useState(null);
+  const [deleteFinanceModal, setDeleteFinanceModal] = useState({ isOpen: false, entry: null, loading: false });
+
+  const handleSaveHistoryFinance = async (payload) => {
+    if (!historyData?.batch?.id) return;
+    await dbSaveBatchFinance(historyData.batch.id, payload);
+    await loadHistoryForBatch(historyData.batch.id);
+  };
+
+  const handleConfirmDeleteHistoryFinance = async () => {
+    if (!historyData?.batch?.id || !deleteFinanceModal.entry) return;
+    setDeleteFinanceModal(prev => ({ ...prev, loading: true }));
+    try {
+      await dbDeleteBatchFinance(historyData.batch.id, deleteFinanceModal.entry.id);
+      await loadHistoryForBatch(historyData.batch.id);
+    } finally {
+      setDeleteFinanceModal({ isOpen: false, entry: null, loading: false });
+    }
+  };
+
   const handleOpenInvoice = (disp, shouldAutoDownload = true) => {
     if (!disp) return;
     setInvoiceDispatch(disp);
@@ -274,9 +312,12 @@ export const BatchHistoryPage = () => {
   const b = historyData?.batch || {};
 
   // Dispatches for selected trader in full-page detail view
+  const selectedTraderKey = selectedTraderDetail
+    ? (selectedTraderDetail.traderKey || normalizeTraderKey(selectedTraderDetail.traderName || selectedTraderDetail.name))
+    : null;
   const traderDispatches = selectedTraderDetail
     ? (historyData?.dispatches || []).filter(
-        d => (d.vehicleName || d.customerName || d.traderName || 'General Trader') === (selectedTraderDetail.traderName || selectedTraderDetail.name)
+        d => (d.traderKey || normalizeTraderKey(d.vehicleName || d.customerName || d.traderName || 'General Trader')) === selectedTraderKey
       )
     : [];
 
@@ -871,154 +912,263 @@ export const BatchHistoryPage = () => {
             </div>
           </div>
 
-          {/* Modern Color-Coded Summary Stat Cards Grid */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 print:grid-cols-3">
-            {/* Initial Chicks */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-emerald-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'மொத்த குஞ்சுகள்' : 'Total Chicks'}</span>
-                <div className="rounded-xl bg-emerald-50 p-1.5 text-emerald-600 border border-emerald-100 shrink-0">
-                  <Bird className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">{historyData.initialChickCount.toLocaleString()}</div>
-                <div className="mt-1 flex items-center gap-1 text-[10px] sm:text-xs font-bold text-slate-500 whitespace-nowrap truncate">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                  <span>{language === 'ta' ? 'ஆரம்ப குஞ்சுகள்' : 'Initial Placement'}</span>
-                </div>
-              </div>
-            </div>
+          {/* Modern Summary KPI Cards Grid (2 rows x 4 columns — balanced, no orphans) */}
+          {(() => {
+            const isCompletedBatch = (b.status || '').toLowerCase() === 'completed' || (historyData.remainingChickCount === 0 && historyData.totalDispatchedBirds > 0);
+            const finalBirdsCount = isCompletedBatch ? historyData.totalDispatchedBirds : historyData.remainingChickCount;
+            const liveRatePct = Math.max(0, Math.min(100, parseFloat((100 - parseFloat(historyData.mortalityPercentage || 0)).toFixed(1))));
+            const mortRateNum = parseFloat(historyData.mortalityPercentage || 0);
+            const mortalityVariant = mortRateNum > 5 ? 'danger' : mortRateNum > 3 ? 'warn' : 'good';
+            const displayAvgWtVal = (historyData.totalDispatchedBirds > 0 && historyData.totalDispatchedWeight > 0)
+              ? parseFloat((historyData.totalDispatchedWeight / historyData.totalDispatchedBirds).toFixed(3))
+              : historyData.avgBirdWeight;
 
-            {/* Final Live Birds */}
-            {(() => {
-              const isCompletedBatch = (b.status || '').toLowerCase() === 'completed' || (historyData.remainingChickCount === 0 && historyData.totalDispatchedBirds > 0);
-              const finalBirdsCount = isCompletedBatch ? historyData.totalDispatchedBirds : historyData.remainingChickCount;
-              return (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-blue-300 hover:shadow-xs min-w-0">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">
-                      {isCompletedBatch 
-                        ? (language === 'ta' ? 'விற்பனை கோழிகள்' : 'Dispatched Birds') 
-                        : (language === 'ta' ? 'உயிருள்ளவை' : 'Live Birds')}
+            const getRatioBadge = (val) => {
+              if (!val) return { text: language === 'ta' ? 'தரவு இல்லை' : 'Pending', variant: 'neutral' };
+              if (val <= 1.55) return { text: language === 'ta' ? 'சிறந்தது' : 'Excellent', variant: 'good' };
+              if (val <= 1.65) return { text: language === 'ta' ? 'நல்லது' : 'Good', variant: 'good' };
+              if (val <= 1.75) return { text: language === 'ta' ? 'சராசரி' : 'Average', variant: 'warn' };
+              return { text: language === 'ta' ? 'கவனம்' : 'Check', variant: 'danger' };
+            };
+
+            return (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 print:grid-cols-4">
+                {/* 1. Total Chicks */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மந்தை ஆரம்பம்' : 'FLOCK PLACEMENT'}
+                  title={language === 'ta' ? 'மொத்த குஞ்சுகள்' : 'Total Chicks'}
+                  value={historyData.initialChickCount.toLocaleString()}
+                  unitLabel={language === 'ta' ? 'குஞ்சுகள்' : 'CHICKS'}
+                  icon={Bird}
+                  iconImage={chicksBadge}
+                  theme="emerald"
+                  statusPill={{
+                    text: language === 'ta' ? '100% ஆரம்பம்' : 'Placed',
+                    variant: 'good'
+                  }}
+                  footerPill={language === 'ta' ? 'ஆரம்ப குஞ்சுகள்' : 'Initial Placement'}
+                  footerRight={b.chickArrivalDate || ''}
+                />
+
+                {/* 2. Dispatched / Live Birds */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'உயிர் & விற்பனை' : 'SURVIVAL & SALES'}
+                  title={isCompletedBatch ? (language === 'ta' ? 'விற்பனை கோழிகள்' : 'Dispatched Birds') : (language === 'ta' ? 'உயிருள்ளவை' : 'Live Birds')}
+                  value={finalBirdsCount.toLocaleString()}
+                  unitLabel={isCompletedBatch ? (language === 'ta' ? 'விற்பனை' : 'DISPATCHED') : (language === 'ta' ? 'உயிர்' : 'LIVE BIRDS')}
+                  icon={ShieldCheck}
+                  theme="sky"
+                  ringPercent={liveRatePct}
+                  footerPill={language === 'ta' ? `${liveRatePct.toFixed(1)}% உயிர் விகிதம்` : `${liveRatePct.toFixed(1)}% Live Rate`}
+                  footerRight={language === 'ta' ? `ஆரம்பம்: ${historyData.initialChickCount.toLocaleString()}` : `of ${historyData.initialChickCount.toLocaleString()}`}
+                />
+
+                {/* 3. Total Mortality */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மந்தை இழப்புகள்' : 'FLOCK LOSSES'}
+                  title={language === 'ta' ? 'மொத்த இறப்பு' : 'Total Mortality'}
+                  value={historyData.totalMortality.toLocaleString()}
+                  unitLabel={language === 'ta' ? 'இறப்பு' : 'MORTALITY'}
+                  icon={AlertTriangle}
+                  iconImage={mortalityBadge}
+                  theme="amber"
+                  metricBadge={{
+                    value: `${historyData.mortalityPercentage}%`,
+                    subtext: language === 'ta' ? 'இறப்பு விகிதம்' : 'Mortality Rate',
+                    variant: mortalityVariant
+                  }}
+                  footerPill={
+                    historyData.totalMortality === 0
+                      ? (language === 'ta' ? 'இயல்பு • 0 இறப்பு' : 'Normal • 0 Deaths')
+                      : (language === 'ta' ? `${historyData.mortalityPercentage}% இறப்பு` : `${historyData.totalMortality.toLocaleString()} Total Deaths`)
+                  }
+                  footerRight={language === 'ta' ? 'மொத்த இழப்பு' : 'Cumulative'}
+                />
+
+                {/* 4. Feed Consumed */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'ஊட்டச்சத்து & தீவனம்' : 'NUTRITION & FEED'}
+                  title={language === 'ta' ? 'தீவனப் பயன்பாடு' : 'Feed Consumed'}
+                  value={`${historyData.totalFeedBags} ${t('bags')}`}
+                  unitLabel={language === 'ta' ? 'மொத்த பைகள்' : 'TOTAL BAGS'}
+                  icon={Wheat}
+                  iconImage={feedBadge}
+                  theme="teal"
+                  statusPill={{
+                    text: `${historyData.totalFeedConsumedKg.toLocaleString()} kg`,
+                    variant: 'info'
+                  }}
+                  footerPill={language === 'ta' ? 'மொத்த தீவனம்' : 'Total feed used'}
+                  footerRight={language === 'ta' ? `${historyData.totalFeedConsumedKg.toLocaleString()} kg` : `${historyData.totalFeedBags} Bags`}
+                />
+
+                {/* 5. Final Weight */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'விற்பனை எடை' : 'DISPATCH WEIGHT'}
+                  title={language === 'ta' ? 'நிகர எடை' : 'Final Weight'}
+                  value={`${historyData.totalDispatchedWeight.toLocaleString()} kg`}
+                  unitLabel={language === 'ta' ? 'மொத்த நிகர எடை' : 'TOTAL NET WEIGHT'}
+                  icon={Truck}
+                  theme="purple"
+                  statusPill={{
+                    text: language === 'ta' ? `${historyData.totalDispatchedBirds.toLocaleString()} கோழி` : `${historyData.totalDispatchedBirds.toLocaleString()} birds`,
+                    variant: historyData.totalDispatchedBirds > 0 ? 'info' : 'neutral'
+                  }}
+                  footerPill={language === 'ta' ? 'கோழிகள் அனுப்பப்பட்டது' : 'Dispatched live weight'}
+                  footerRight={language === 'ta' ? `${historyData.totalCratesCount || 0} பெட்டி` : `${historyData.totalCratesCount || 0} crates`}
+                />
+
+                {/* 6. Avg Bird Weight */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'எடை கண்காணிப்பு' : 'WEIGHT PERFORMANCE'}
+                  title={language === 'ta' ? 'சராசரி எடை' : 'Avg Bird Weight'}
+                  value={`${displayAvgWtVal} kg`}
+                  unitLabel={language === 'ta' ? 'ஒரு கோழிக்கு' : 'PER BIRD'}
+                  icon={Scale}
+                  iconImage={weightBadge}
+                  theme="sky"
+                  statusPill={{
+                    text: displayAvgWtVal > 0 ? `${(displayAvgWtVal * 1000).toFixed(0)} g` : (language === 'ta' ? 'இல்லை' : 'No data'),
+                    variant: displayAvgWtVal > 0 ? 'good' : 'neutral'
+                  }}
+                  footerPill={displayAvgWtVal > 0 ? (language === 'ta' ? `${(displayAvgWtVal * 1000).toFixed(0)} g / கோழி` : `${(displayAvgWtVal * 1000).toFixed(0)} g / bird`) : (language === 'ta' ? 'எடை பதிவு இல்லை' : 'No weight data')}
+                  footerRight={language === 'ta' ? 'சராசரி' : 'Batch avg'}
+                />
+
+                {/* 7. FCR */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மாற்றுத் திறன்' : 'CONVERSION RATIO'}
+                  title={language === 'ta' ? 'FCR விகிதம்' : 'FCR'}
+                  value={historyData.fcr ? historyData.fcr : '—'}
+                  unitLabel="FCR"
+                  icon={TrendingUp}
+                  iconImage={fcrBadge}
+                  theme="indigo"
+                  statusPill={getRatioBadge(historyData.fcr)}
+                  footerPill={historyData.fcr ? (language === 'ta' ? 'தீவன மாற்று விகிதம்' : 'Feed Conversion Ratio') : (language === 'ta' ? 'FCR தரவு இல்லை' : 'No FCR data')}
+                  footerRight={language === 'ta' ? 'இலக்கு: ~1.55' : 'Target: ~1.55'}
+                />
+
+                {/* 8. CFCR */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'திருத்தப்பட்ட செயல்திறன்' : 'CORRECTED RATIO'}
+                  title={language === 'ta' ? 'CFCR விகிதம்' : 'CFCR'}
+                  value={historyData.cfcr ? historyData.cfcr : '—'}
+                  unitLabel="CFCR"
+                  icon={Scale}
+                  iconImage={cfcrBadge}
+                  theme="cyan"
+                  statusPill={getRatioBadge(historyData.cfcr)}
+                  footerPill={historyData.cfcr ? (language === 'ta' ? 'திருத்தப்பட்ட FCR' : 'Corrected FCR') : (language === 'ta' ? 'CFCR தரவு இல்லை' : 'No CFCR data')}
+                  footerRight={language === 'ta' ? 'எடை: 2.0 kg' : 'Std: 2.0 kg'}
+                />
+              </div>
+            );
+          })()}
+
+          {/* Batch Financial Summary Strip (Price / Kg, Income, Expense, Final Earnings) */}
+          {historyData.financialSummary && (() => {
+            const fs = historyData.financialSummary;
+            const isLoss = fs.netProfit < 0;
+            return (
+              <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-gradient-to-b from-white via-white to-slate-50/70 p-4 sm:p-5 shadow-xs print:break-inside-avoid">
+                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-emerald-500 via-sky-500 to-purple-500" />
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xs">
+                      <Wallet className="h-4 w-4" />
                     </span>
-                    <div className="rounded-xl bg-blue-50 p-1.5 text-blue-600 border border-blue-100 shrink-0">
-                      <ShieldCheck className="h-4 w-4" />
+                    <div className="min-w-0">
+                      <h3 className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                        {language === 'ta' ? 'வரவு, செலவு & இறுதி வருமானம்' : 'Batch Income, Expense & Final Earnings'}
+                      </h3>
+                      <p className="text-[10px] font-semibold text-slate-500 truncate">
+                        {language === 'ta'
+                          ? 'தொகுதி முடிந்த பிறகும் வரவு & செலவு சேர்க்கலாம் / திருத்தலாம்'
+                          : 'You can add or edit income & expenses anytime after batch completion'}
+                      </p>
                     </div>
                   </div>
-                  <div className="mt-3">
-                    <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">{finalBirdsCount.toLocaleString()}</div>
-                    <div className="mt-1 flex items-center gap-1 text-[10px] sm:text-xs font-extrabold text-blue-700">
-                      <span className="rounded bg-blue-50 px-1.5 py-0.5 border border-blue-100 whitespace-nowrap">
-                        {(100 - parseFloat(historyData.mortalityPercentage)).toFixed(1)}% {language === 'ta' ? 'உயிருள்ளவை' : 'Live Rate'}
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-1.5 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingFinanceEntry(null);
+                        setFinanceModalType('income');
+                        setFinanceModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{language === 'ta' ? 'வரவு' : 'Income'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingFinanceEntry(null);
+                        setFinanceModalType('expense');
+                        setFinanceModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-amber-600 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{language === 'ta' ? 'செலவு' : 'Expense'}</span>
+                    </button>
                   </div>
                 </div>
-              );
-            })()}
-
-            {/* Total Mortality */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-rose-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'மொத்த இறப்பு' : 'Total Mortality'}</span>
-                <div className="rounded-xl bg-rose-50 p-1.5 text-rose-600 border border-rose-100 shrink-0">
-                  <AlertTriangle className="h-4 w-4" />
+                <div className="mt-3.5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <div className="rounded-xl border border-sky-200/70 bg-gradient-to-b from-sky-50/70 to-white p-3 min-w-0">
+                    <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-sky-700">
+                      <Scale className="h-3.5 w-3.5 shrink-0" />
+                      {language === 'ta' ? 'கிலோ விலை' : 'Price / Kg'}
+                    </span>
+                    <p className="mt-1 text-lg sm:text-xl font-black text-slate-900 leading-tight pb-0.5 truncate">
+                      {fs.pricePerKg !== null ? formatINR(fs.pricePerKg, true) : '—'}
+                    </p>
+                    <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                      {fs.totalWeightKg > 0 ? `${fs.totalWeightKg.toLocaleString()} kg ${language === 'ta' ? 'நிகர எடை' : 'dispatched'}` : (language === 'ta' ? 'எடை இல்லை' : 'No dispatch kg')}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200/70 bg-gradient-to-b from-emerald-50/70 to-white p-3 min-w-0">
+                    <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                      <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                      {language === 'ta' ? 'மொத்த வரவு' : 'Total Income'}
+                    </span>
+                    <p className="mt-1 text-lg sm:text-xl font-black text-emerald-800 leading-tight pb-0.5 truncate">
+                      {formatINR(fs.totalIncome)}
+                    </p>
+                    <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                      {fs.incomeCount} {language === 'ta' ? 'பதிவுகள்' : (fs.incomeCount === 1 ? 'entry' : 'entries')}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-amber-200/70 bg-gradient-to-b from-amber-50/75 to-white p-3 min-w-0">
+                    <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-amber-700">
+                      <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                      {language === 'ta' ? 'மொத்த செலவு' : 'Total Expense'}
+                    </span>
+                    <p className="mt-1 text-lg sm:text-xl font-black text-amber-900 leading-tight pb-0.5 truncate">
+                      {formatINR(fs.totalExpense)}
+                    </p>
+                    <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                      {fs.expenseCount} {language === 'ta' ? 'பதிவுகள்' : (fs.expenseCount === 1 ? 'entry' : 'entries')}
+                    </span>
+                  </div>
+                  <div className={`rounded-xl border p-3 min-w-0 ${isLoss ? 'border-rose-300/80 bg-gradient-to-b from-rose-50/85 to-white' : 'border-purple-300/80 bg-gradient-to-b from-purple-50/85 to-white'}`}>
+                    <span className={`flex items-center gap-1 text-[10px] font-black uppercase tracking-wider ${isLoss ? 'text-rose-700' : 'text-purple-700'}`}>
+                      <IndianRupee className="h-3.5 w-3.5 shrink-0" />
+                      {isLoss ? (language === 'ta' ? 'நிகர இழப்பு' : 'Net Loss') : (language === 'ta' ? 'இறுதி வருமானம்' : 'Final Earnings')}
+                    </span>
+                    <p className={`mt-1 text-lg sm:text-xl font-black leading-tight pb-0.5 truncate ${isLoss ? 'text-rose-700' : 'text-purple-950'}`}>
+                      {formatINR(fs.netProfit)}
+                    </p>
+                    <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                      {fs.profitPerKg !== null ? `${formatINR(fs.profitPerKg, true)} / kg` : (language === 'ta' ? 'வரவு − செலவு' : 'Income − Expense')}
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="mt-3">
-                <div className="text-xl sm:text-2xl font-black text-rose-700 tracking-tight whitespace-nowrap">{historyData.totalMortality.toLocaleString()}</div>
-                <div className="mt-1 flex items-center gap-1 text-[10px] sm:text-xs font-extrabold text-rose-600">
-                  <span className="rounded bg-rose-50 px-1.5 py-0.5 border border-rose-100 whitespace-nowrap">
-                    {historyData.mortalityPercentage}% {language === 'ta' ? 'இறப்பு விகிதம்' : 'Mortality Rate'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Feed Consumed */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-amber-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'தீவனப் பயன்பாடு' : 'Feed Consumed'}</span>
-                <div className="rounded-xl bg-amber-50 p-1.5 text-amber-600 border border-amber-100 shrink-0">
-                  <Wheat className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">
-                  {historyData.totalFeedBags} <span className="text-xs font-bold text-slate-500">{t('bags')}</span>
-                </div>
-                <div className="mt-1 text-[10px] sm:text-xs font-bold text-amber-700 whitespace-nowrap truncate">
-                  {historyData.totalFeedConsumedKg.toLocaleString()} kg {language === 'ta' ? 'மொத்த தீவனம்' : 'total feed'}
-                </div>
-              </div>
-            </div>
-
-            {/* Final Dispatched Weight */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-purple-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'நிகர எடை' : 'Final Weight'}</span>
-                <div className="rounded-xl bg-purple-50 p-1.5 text-purple-600 border border-purple-100 shrink-0">
-                  <Scale className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight whitespace-nowrap">
-                  {historyData.totalDispatchedWeight.toLocaleString()} <span className="text-xs font-bold text-slate-500">kg</span>
-                </div>
-                <div className="mt-1 text-[10px] sm:text-xs font-bold text-purple-700 whitespace-nowrap truncate">
-                  {historyData.totalDispatchedBirds.toLocaleString()} {language === 'ta' ? 'கோழிகள் அனுப்பப்பட்டது' : 'birds dispatched'}
-                </div>
-              </div>
-            </div>
-
-            {/* Avg Bird Weight */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-emerald-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'சராசரி எடை' : 'Avg Bird Wt'}</span>
-                <div className="rounded-xl bg-emerald-50 p-1.5 text-emerald-700 border border-emerald-100 shrink-0">
-                  <TrendingUp className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3">
-                {(() => {
-                  const displayAvgWtVal = (historyData.totalDispatchedBirds > 0 && historyData.totalDispatchedWeight > 0)
-                    ? parseFloat((historyData.totalDispatchedWeight / historyData.totalDispatchedBirds).toFixed(3))
-                    : historyData.avgBirdWeight;
-                  return (
-                    <>
-                      <div className="text-xl sm:text-2xl font-black text-emerald-800 tracking-tight whitespace-nowrap">
-                        {displayAvgWtVal} <span className="text-xs font-bold text-slate-500">kg</span>
-                      </div>
-                      <div className="mt-1 text-[10px] sm:text-xs font-extrabold text-emerald-700 whitespace-nowrap truncate">
-                        {displayAvgWtVal > 0 ? `${(displayAvgWtVal * 1000).toFixed(0)} g / ${language === 'ta' ? 'கோழி' : 'bird'}` : (language === 'ta' ? 'எடை பதிவு இல்லை' : 'No weight data')}
-                      </div>
-                    </>
-                  );
-                })()}
-              </div>
-            </div>
-
-            {/* FCR (Feed Conversion Ratio) Card */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs transition-all hover:border-teal-300 hover:shadow-xs min-w-0">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-slate-400 whitespace-nowrap truncate">{language === 'ta' ? 'FCR விகிதம்' : 'FCR'}</span>
-                <div className="rounded-xl bg-teal-50 p-1.5 text-teal-700 border border-teal-100 shrink-0">
-                  <Activity className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <div className="text-xl sm:text-2xl font-black text-teal-800 tracking-tight whitespace-nowrap">
-                  {historyData.fcr ? historyData.fcr : '—'}
-                </div>
-                <div className="mt-1 text-[10px] sm:text-xs font-extrabold text-teal-700 whitespace-nowrap truncate">
-                  {historyData.fcr 
-                    ? (language === 'ta' ? 'தீவன மாற்று விகிதம்' : 'Feed Conversion Ratio')
-                    : (language === 'ta' ? 'FCR தரவு இல்லை' : 'No FCR data')}
-                </div>
-              </div>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Navigation Pill Tabs Container */}
           <div id="history-data-section" className="scroll-mt-20 rounded-2xl border border-slate-200/90 bg-white shadow-xs overflow-hidden print:border-none print:shadow-none">
@@ -1097,6 +1247,25 @@ export const BatchHistoryPage = () => {
                     activeTab === 'daily' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
                   }`}>
                     {historyData.dailyRecords.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('finance')}
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                    activeTab === 'finance'
+                      ? 'bg-emerald-700 text-white shadow-sm shadow-emerald-700/30'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
+                  }`}
+                >
+                  <Wallet className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">{language === 'ta' ? 'வரவு & செலவு கணக்கு' : 'Income & Expense'}</span>
+                  <span className="sm:hidden">{language === 'ta' ? 'வரவு/செலவு' : 'Finance'}</span>
+                  <span className={`px-2 py-0.5 text-[10px] font-black rounded-full ${
+                    activeTab === 'finance' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+                  }`}>
+                    {(historyData.financeEntries || []).length}
                   </span>
                 </button>
               </div>
@@ -1189,8 +1358,9 @@ export const BatchHistoryPage = () => {
                                           <button
                                             onClick={(e) => {
                                               e.stopPropagation();
+                                              const targetKey = t.traderKey || normalizeTraderKey(displayName);
                                               const traderDisp = (historyData.dispatches || []).find(
-                                                d => (d.vehicleName || d.customerName || d.traderName || 'General Trader') === displayName
+                                                d => (d.traderKey || normalizeTraderKey(d.vehicleName || d.customerName || d.traderName || 'General Trader')) === targetKey
                                               );
                                               if (traderDisp) handleOpenInvoice(traderDisp);
                                             }}
@@ -1256,8 +1426,9 @@ export const BatchHistoryPage = () => {
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation();
+                                          const targetKey = t.traderKey || normalizeTraderKey(displayName);
                                           const traderDisp = (historyData.dispatches || []).find(
-                                            d => (d.vehicleName || d.customerName || d.traderName || 'General Trader') === displayName
+                                            d => (d.traderKey || normalizeTraderKey(d.vehicleName || d.customerName || d.traderName || 'General Trader')) === targetKey
                                           );
                                           if (traderDisp) handleOpenInvoice(traderDisp);
                                         }}
@@ -1763,6 +1934,118 @@ export const BatchHistoryPage = () => {
                       )}
                     </div>
                   )}
+
+                  {activeTab === 'finance' && (
+                    <div className="p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-sm font-black text-slate-900">
+                            {language === 'ta' ? 'வரவு & செலவு பதிவுகள்' : 'Income & Expense Ledger'}
+                          </h4>
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            {language === 'ta'
+                              ? 'முடிந்த தொகுதிக்கும் எப்போது வேண்டுமானாலும் சேர்க்க/திருத்த முடியும்'
+                              : 'Flexible — add, edit, or delete entries even after batch completion'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingFinanceEntry(null);
+                              setFinanceModalType('income');
+                              setFinanceModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{language === 'ta' ? 'வரவு சேர்க்க' : 'Add Income'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingFinanceEntry(null);
+                              setFinanceModalType('expense');
+                              setFinanceModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-white hover:bg-amber-600 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{language === 'ta' ? 'செலவு சேர்க்க' : 'Add Expense'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {(historyData.financeEntries || []).length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-xs font-semibold text-slate-400">
+                          {language === 'ta'
+                            ? 'வரவு/செலவு பதிவுகள் இன்னும் சேர்க்கப்படவில்லை.'
+                            : 'No income or expense entries recorded for this batch yet.'}
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                              <tr>
+                                <th className="px-4 py-3 whitespace-nowrap">{language === 'ta' ? 'தேதி' : 'Date'}</th>
+                                <th className="px-4 py-3 whitespace-nowrap">{language === 'ta' ? 'வகை' : 'Type'}</th>
+                                <th className="px-4 py-3 whitespace-nowrap">{language === 'ta' ? 'பிரிவு' : 'Category'}</th>
+                                <th className="px-4 py-3">{language === 'ta' ? 'குறிப்பு' : 'Notes'}</th>
+                                <th className="px-4 py-3 text-right whitespace-nowrap">{language === 'ta' ? 'தொகை' : 'Amount'}</th>
+                                <th className="px-4 py-3 text-right whitespace-nowrap print:hidden">{language === 'ta' ? 'செயல்' : 'Actions'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white font-medium">
+                              {(historyData.financeEntries || []).map(item => {
+                                const isIncome = item.type === 'income';
+                                return (
+                                  <tr key={item.id} className="hover:bg-slate-50/70">
+                                    <td className="px-4 py-3 font-bold text-slate-700 whitespace-nowrap">{item.date}</td>
+                                    <td className="px-4 py-3 whitespace-nowrap">
+                                      <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${isIncome ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                        {isIncome ? (language === 'ta' ? 'வரவு' : 'Income') : (language === 'ta' ? 'செலவு' : 'Expense')}
+                                      </span>
+                                    </td>
+                                    <td className="px-4 py-3 font-extrabold text-slate-900">
+                                      {getFinanceCategoryLabel(item.type, item.category, language)}
+                                    </td>
+                                    <td className="px-4 py-3 text-slate-500 max-w-xs truncate">{item.notes || '—'}</td>
+                                    <td className={`px-4 py-3 text-right font-black whitespace-nowrap ${isIncome ? 'text-emerald-700' : 'text-amber-800'}`}>
+                                      {isIncome ? '+' : '−'}{formatINR(item.amount)}
+                                    </td>
+                                    <td className="px-4 py-3 text-right whitespace-nowrap print:hidden">
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingFinanceEntry(item);
+                                            setFinanceModalType(item.type);
+                                            setFinanceModalOpen(true);
+                                          }}
+                                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                                          title="Edit"
+                                        >
+                                          <Edit className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setDeleteFinanceModal({ isOpen: true, entry: item, loading: false })}
+                                          className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                                          title="Delete"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               );
             })()}
@@ -1783,6 +2066,32 @@ export const BatchHistoryPage = () => {
         />
       )}
 
+      {/* Flexible Add / Edit Income & Expense Modal */}
+      <FinanceEntryModal
+        isOpen={financeModalOpen}
+        onClose={() => setFinanceModalOpen(false)}
+        onSave={handleSaveHistoryFinance}
+        initialEntry={editingFinanceEntry}
+        defaultType={financeModalType}
+        batchLabel={historyData?.batch?.batchNumber || ''}
+      />
+
+      <ConfirmModal
+        isOpen={deleteFinanceModal.isOpen}
+        onClose={() => !deleteFinanceModal.loading && setDeleteFinanceModal({ isOpen: false, entry: null, loading: false })}
+        onConfirm={handleConfirmDeleteHistoryFinance}
+        title={language === 'ta' ? 'பதிவை நீக்கவா?' : 'Delete Financial Entry?'}
+        message={
+          deleteFinanceModal.entry
+            ? `${deleteFinanceModal.entry.type === 'income' ? 'Income' : 'Expense'} of ${formatINR(deleteFinanceModal.entry.amount)} (${deleteFinanceModal.entry.category}) on ${deleteFinanceModal.entry.date} will be permanently deleted.`
+            : ''
+        }
+        confirmText={language === 'ta' ? 'நீக்கு' : 'Delete'}
+        cancelText={language === 'ta' ? 'ரத்து' : 'Cancel'}
+        variant="rose"
+        loading={deleteFinanceModal.loading}
+      />
+
       {/* Daily Record Detail Popup Modal */}
       <Modal
         isOpen={!!viewingDailyRecord}
@@ -1790,13 +2099,10 @@ export const BatchHistoryPage = () => {
         title={language === 'ta' ? `தினசரி பண்ணைப் பதிவு (${viewingDailyRecord?.recordDate})` : `Daily Farm Record (${viewingDailyRecord?.recordDate})`}
       >
         {viewingDailyRecord && (() => {
-          let viewingAgeDay = 1;
-          if (b.chickArrivalDate && viewingDailyRecord.recordDate) {
-            const d1 = new Date(b.chickArrivalDate);
-            const d2 = new Date(viewingDailyRecord.recordDate);
-            const diffMs = Math.max(0, d2.getTime() - d1.getTime());
-            viewingAgeDay = Math.min(45, Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24))));
-          }
+          const viewingAgeDay = Math.min(
+            45,
+            calculateDayOfBatch(b.chickArrivalDate, viewingDailyRecord.recordDate, b.startDate)
+          );
           const targetWeight = AVERAGE_WEIGHT_TARGETS[viewingAgeDay] || 58;
           const weightDiff = Number(viewingDailyRecord.averageWeight || 0) - targetWeight;
           const feedKg = Number(viewingDailyRecord.feedConsumption || 0);

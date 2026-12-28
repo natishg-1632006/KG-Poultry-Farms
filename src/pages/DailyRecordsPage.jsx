@@ -2,17 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { dbGetBatches, dbGetDailyRecords, dbGetDispatches, dbGetFeedArrivals, dbSaveDailyRecord, dbDeleteDailyRecord, dbUpdateBatchFeedStockPool, dbLogAuditEvent } from '../services/dbService';
-import { calculateRemainingChickens, validateRecordDate, deductFeedStock, bagsToKg, kgToBags } from '../utils/calculations';
+import { calculateRemainingChickens, validateRecordDate, calculateDayOfBatch, getBatchStartDate, deductFeedStock, bagsToKg, kgToBags } from '../utils/calculations';
 import { KG_PER_BAG, FEED_CONSUMPTION_TARGETS, AVERAGE_WEIGHT_TARGETS } from '../constants/companyTargets';
-import { StatCard } from '../components/common/StatCard';
+import { DashboardKpiCard } from '../components/common/DashboardKpiCard';
 import { Modal } from '../components/common/Modal';
 import { ConfirmModal } from '../components/common/ConfirmModal';
-import { ClipboardList, AlertCircle, Save, CheckCircle2, Edit, Trash2, Layers, Plus, Minus, X, Calendar, Package, Scale, Target, ChevronLeft, ChevronRight, Eye } from 'lucide-react';
+import { ClipboardList, AlertCircle, AlertTriangle, Save, CheckCircle2, Edit, Trash2, Layers, Plus, Minus, X, Calendar, Wheat, Scale, Target, TrendingUp, ChevronLeft, ChevronRight, Eye } from 'lucide-react';
 import CustomSelect from '../components/common/CustomSelect';
 import CustomDatePicker from '../components/common/CustomDatePicker';
 import { LoadingSpinner } from '../components/common/LoadingSpinner';
 import { syncDailyDataEntryReminders } from '../services/notificationService';
 import { sendToSupervisorWhatsApp } from '../utils/whatsappHelper';
+import dateBadge from '../assets/kpi/date-badge.jpg';
+import mortalityBadge from '../assets/kpi/mortality-badge.jpg';
+import feedBadge from '../assets/kpi/feed-badge.jpg';
+import weightBadge from '../assets/kpi/weight-badge.jpg';
 
 const WhatsAppIcon = ({ className = "h-4 w-4" }) => (
   <svg className={className} fill="currentColor" viewBox="0 0 24 24">
@@ -148,7 +152,7 @@ export const DailyRecordsPage = () => {
       setFormData({
         recordDate: r.recordDate,
         mortalityCount: r.mortalityCount !== undefined ? r.mortalityCount : '',
-        feedConsumptionBags: bags !== 0 ? bags : '',
+        feedConsumptionBags: bags !== '' && bags !== null && bags !== undefined ? bags : '',
         additionalLooseKg: looseKg > 0 ? looseKg : '',
         averageWeight: r.averageWeight !== undefined ? r.averageWeight : ''
       });
@@ -173,7 +177,7 @@ export const DailyRecordsPage = () => {
     setFormData({
       recordDate: record.recordDate,
       mortalityCount: record.mortalityCount !== undefined ? record.mortalityCount : '',
-      feedConsumptionBags: bags !== 0 ? bags : '',
+      feedConsumptionBags: bags !== '' && bags !== null && bags !== undefined ? bags : '',
       additionalLooseKg: looseKg > 0 ? looseKg : '',
       averageWeight: record.averageWeight !== undefined ? record.averageWeight : ''
     });
@@ -206,7 +210,7 @@ export const DailyRecordsPage = () => {
   const handleDateChange = (newDate) => {
     setErrorMsg('');
     setSuccessMsg('');
-    const validation = validateRecordDate(newDate, selectedBatch?.chickArrivalDate, todayStr);
+    const validation = validateRecordDate(newDate, selectedBatch?.chickArrivalDate, todayStr, selectedBatch?.startDate);
     if (!validation.valid) {
       setErrorMsg(validation.message);
       return;
@@ -219,7 +223,7 @@ export const DailyRecordsPage = () => {
       setFormData({
         recordDate: newDate,
         mortalityCount: existing.mortalityCount !== undefined ? existing.mortalityCount : '',
-        feedConsumptionBags: bags !== 0 ? bags : '',
+        feedConsumptionBags: bags !== '' && bags !== null && bags !== undefined ? bags : '',
         additionalLooseKg: looseKg > 0 ? looseKg : '',
         averageWeight: existing.averageWeight !== undefined ? existing.averageWeight : ''
       });
@@ -249,7 +253,7 @@ export const DailyRecordsPage = () => {
       return;
     }
 
-    const validation = validateRecordDate(formData.recordDate, selectedBatch.chickArrivalDate, todayStr);
+    const validation = validateRecordDate(formData.recordDate, selectedBatch.chickArrivalDate, todayStr, selectedBatch.startDate);
     if (!validation.valid) {
       setErrorMsg(validation.message);
       return;
@@ -261,8 +265,16 @@ export const DailyRecordsPage = () => {
       return;
     }
 
-    if (formData.feedConsumptionBags === '' || isNaN(formData.feedConsumptionBags) || Number(formData.feedConsumptionBags) <= 0) {
-      setErrorMsg('Please enter valid feed bags used (at least 1 whole bag).');
+    const rawBags = formData.feedConsumptionBags;
+    const rawLooseKg = formData.additionalLooseKg;
+
+    if (rawBags !== '' && (isNaN(rawBags) || Number(rawBags) < 0)) {
+      setErrorMsg('Please enter valid feed bags used (0 or higher).');
+      return;
+    }
+
+    if (rawLooseKg !== '' && (isNaN(rawLooseKg) || Number(rawLooseKg) < 0)) {
+      setErrorMsg('Please enter valid loose feed in kg (0 or higher).');
       return;
     }
 
@@ -272,14 +284,9 @@ export const DailyRecordsPage = () => {
       return;
     }
 
-    const bags = Number(formData.feedConsumptionBags || 0);
-    const looseKg = Number(formData.additionalLooseKg || 0);
+    const bags = rawBags === '' ? 0 : Number(rawBags);
+    const looseKg = rawLooseKg === '' ? 0 : Number(rawLooseKg);
     const totalKg = (bags * KG_PER_BAG) + looseKg;
-
-    if (bags <= 0 && looseKg <= 0) {
-      setErrorMsg('Please enter valid feed consumption (at least 1 whole bag or loose kg).');
-      return;
-    }
 
     const currentFeedStock = selectedBatch.feedStock || { 'Pre-Starter': 0, 'Starter': 0, 'Finisher': 0 };
     const totalAvailableKg = (Number(currentFeedStock['Pre-Starter']) || 0) + (Number(currentFeedStock['Starter']) || 0) + (Number(currentFeedStock['Finisher']) || 0);
@@ -291,8 +298,8 @@ export const DailyRecordsPage = () => {
     const effectiveAvailableKg = totalAvailableKg + existingKg;
     const effectiveAvailableBags = kgToBags(effectiveAvailableKg, KG_PER_BAG);
 
-    // Stock availability validation
-    if (effectiveAvailableKg < totalKg) {
+    // Stock availability validation (only when feed is actually consumed)
+    if (totalKg > 0 && effectiveAvailableKg < totalKg) {
       setErrorMsg(`Insufficient feed stock available in farm pool! Available: ${effectiveAvailableBags.toFixed(1)} Bags (${effectiveAvailableKg} kg). Requested: ${bags} Bags${looseKg > 0 ? ` & ${looseKg} kg` : ''} (${totalKg} kg). Please receive feed stock first.`);
       return;
     }
@@ -369,26 +376,20 @@ export const DailyRecordsPage = () => {
 
   const handleSendToSupervisor = (record) => {
     if (!record) return;
-    sendToSupervisorWhatsApp(record, selectedBatch?.chickArrivalDate);
+    sendToSupervisorWhatsApp(record, selectedBatch?.chickArrivalDate, selectedBatch?.startDate);
   };
 
   // Compute current flock age day for selected batch
-  let currentFlockAgeDay = 1;
-  if (selectedBatch?.chickArrivalDate) {
-    const arrivalDate = new Date(selectedBatch.chickArrivalDate);
-    const today = new Date();
-    const diffMs = Math.max(0, today.getTime() - arrivalDate.getTime());
-    currentFlockAgeDay = Math.min(45, Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24))));
-  }
+  const currentFlockAgeDay = Math.min(
+    45,
+    calculateDayOfBatch(selectedBatch?.chickArrivalDate, todayStr, selectedBatch?.startDate)
+  );
 
   // Compute Target Feed & Weight info for selected form date
-  let formFlockAgeDay = 1;
-  if (selectedBatch?.chickArrivalDate && formData.recordDate) {
-    const arrivalDate = new Date(selectedBatch.chickArrivalDate);
-    const recDate = new Date(formData.recordDate);
-    const diffMs = Math.max(0, recDate.getTime() - arrivalDate.getTime());
-    formFlockAgeDay = Math.min(45, Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24))));
-  }
+  const formFlockAgeDay = Math.min(
+    45,
+    calculateDayOfBatch(selectedBatch?.chickArrivalDate, formData.recordDate, selectedBatch?.startDate)
+  );
 
   const targetGramPerBird = FEED_CONSUMPTION_TARGETS[formFlockAgeDay] || 20;
   const targetWeightGram = AVERAGE_WEIGHT_TARGETS[formFlockAgeDay] || 58;
@@ -407,12 +408,10 @@ export const DailyRecordsPage = () => {
   let lastRecordWeightDiff = 0;
 
   if (lastRecord) {
-    if (selectedBatch?.chickArrivalDate && lastRecord.recordDate) {
-      const arrivalDate = new Date(selectedBatch.chickArrivalDate);
-      const recDate = new Date(lastRecord.recordDate);
-      const diffMs = Math.max(0, recDate.getTime() - arrivalDate.getTime());
-      lastRecordFlockAgeDay = Math.min(45, Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24))));
-    }
+    lastRecordFlockAgeDay = Math.min(
+      45,
+      calculateDayOfBatch(selectedBatch?.chickArrivalDate, lastRecord.recordDate, selectedBatch?.startDate)
+    );
     lastRecordTargetGram = FEED_CONSUMPTION_TARGETS[lastRecordFlockAgeDay] || 20;
     lastRecordTargetWeightGram = AVERAGE_WEIGHT_TARGETS[lastRecordFlockAgeDay] || 58;
     lastRecordBags = lastRecord.feedConsumptionBags !== undefined ? lastRecord.feedConsumptionBags : (lastRecord.feedConsumption ? Math.floor(lastRecord.feedConsumption / KG_PER_BAG) : 0);
@@ -436,12 +435,10 @@ export const DailyRecordsPage = () => {
   let viewingWeightDiff = 0;
 
   if (viewingRecord) {
-    if (selectedBatch?.chickArrivalDate && viewingRecord.recordDate) {
-      const arrDate = new Date(selectedBatch.chickArrivalDate);
-      const rDate = new Date(viewingRecord.recordDate);
-      const diffMs = Math.max(0, rDate.getTime() - arrDate.getTime());
-      viewingAgeDay = Math.min(45, Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24))));
-    }
+    viewingAgeDay = Math.min(
+      45,
+      calculateDayOfBatch(selectedBatch?.chickArrivalDate, viewingRecord.recordDate, selectedBatch?.startDate)
+    );
     viewingTargetIntake = FEED_CONSUMPTION_TARGETS[viewingAgeDay] || 20;
     viewingTargetWeight = AVERAGE_WEIGHT_TARGETS[viewingAgeDay] || 58;
     viewingBags = viewingRecord.feedConsumptionBags !== undefined ? viewingRecord.feedConsumptionBags : (viewingRecord.feedConsumption ? Math.floor(viewingRecord.feedConsumption / KG_PER_BAG) : 0);
@@ -504,13 +501,9 @@ export const DailyRecordsPage = () => {
   const finalBirdsForFeed = totalDispatchedBirds > 0 ? totalDispatchedBirds : Math.max(1, initialChicks - totalMortality);
   const finalFeedPerBirdGram = finalBirdsForFeed > 0 ? Math.round((totalFeedConsumedKg * 1000) / finalBirdsForFeed) : 0;
 
-  let finalFlockAgeDay = lastRecordFlockAgeDay;
-  if (selectedBatch?.chickArrivalDate && lastRecord?.recordDate) {
-    const arrivalDate = new Date(selectedBatch.chickArrivalDate);
-    const recDate = new Date(lastRecord.recordDate);
-    const diffMs = Math.max(0, recDate.getTime() - arrivalDate.getTime());
-    finalFlockAgeDay = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
-  }
+  const finalFlockAgeDay = lastRecord?.recordDate
+    ? calculateDayOfBatch(selectedBatch?.chickArrivalDate, lastRecord.recordDate, selectedBatch?.startDate)
+    : lastRecordFlockAgeDay;
 
   let cumulativeTargetGramPerBird = 0;
   for (let day = 1; day <= finalFlockAgeDay; day++) {
@@ -520,12 +513,7 @@ export const DailyRecordsPage = () => {
   const finalDayTargetWeightGram = AVERAGE_WEIGHT_TARGETS[Math.min(45, finalFlockAgeDay)] || AVERAGE_WEIGHT_TARGETS[45] || 2438;
   const finalDayWeightDiff = dispatchedAvgWeightGrams - finalDayTargetWeightGram;
 
-  let minDailyRecordDate = null;
-  if (selectedBatch?.chickArrivalDate) {
-    const arrDate = new Date(selectedBatch.chickArrivalDate);
-    arrDate.setDate(arrDate.getDate() + 1);
-    minDailyRecordDate = arrDate.toISOString().split('T')[0];
-  }
+  const minDailyRecordDate = getBatchStartDate(selectedBatch);
 
   if (loading) return <LoadingSpinner message="Loading Daily Farm Records..." />;
 
@@ -645,72 +633,160 @@ export const DailyRecordsPage = () => {
       )}
 
       {/* Last Updated Record / Completed Batch KPI Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          title={isBatchCompleted ? (language === 'ta' ? 'மொத்த நாட்கள்' : 'TOTAL FLOCK AGE') : t('lastEntryDate')}
-          value={isBatchCompleted ? `${lastRecord ? lastRecord.recordDate : ''} (Day ${finalFlockAgeDay})` : (lastRecord ? lastRecord.recordDate : 'No Entries')}
-          subtext={isBatchCompleted ? (language === 'ta' ? `தொகுதி முடிந்தது (${totalRecords} பதிவுகள்)` : `Batch Completed (${totalRecords} entries)`) : (lastRecord ? t('mostRecentRecordDate') : 'No daily records logged yet')}
-          icon={Calendar}
-          color="emerald"
-        />
-        <StatCard
-          title={isBatchCompleted ? (language === 'ta' ? 'மொத்த இறப்பு' : 'TOTAL MORTALITY') : t('lastDailyMortality')}
-          value={isBatchCompleted ? totalMortality.toLocaleString() : (lastRecord ? `${lastRecord.mortalityCount}` : '0')}
-          subtext={isBatchCompleted ? (language === 'ta' ? `மொத்த இறப்பு எண்ணிக்கை (${mortalityPct}%)` : `Cumulative mortality count (${mortalityPct}%)`) : (lastRecord ? `Logged on ${lastRecord.recordDate}` : 'No mortality logged')}
-          icon={AlertCircle}
-          color="amber"
-        />
-        <StatCard
-          title={isBatchCompleted ? (language === 'ta' ? 'மொத்த தீவனப் பயன்பாடு' : 'TOTAL FEED CONSUMED') : t('lastFeedConsumed')}
-          statsBreakdown={
-            isBatchCompleted
-              ? [
-                  { label: t('consumed'), value: `${displayConsumedBagsStr} Bags`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
-                  { label: t('eatBird'), value: `${finalFeedPerBirdGram} g`, labelColor: 'text-orange-600', valueColor: 'text-orange-600' },
-                  { label: t('target'), value: `${cumulativeTargetGramPerBird} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' }
-                ]
-              : (lastRecord
+      {(() => {
+        const mortRateNum = parseFloat(mortalityPct) || 0;
+        const mortalityVariant = mortRateNum > 5 ? 'danger' : mortRateNum > 3 ? 'warn' : 'good';
+        const activeMortCount = isBatchCompleted ? totalMortality : (lastRecord ? Number(lastRecord.mortalityCount || 0) : 0);
+
+        return (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* 1. Last Entry Date / Total Flock Age */}
+            <DashboardKpiCard
+              eyebrow={isBatchCompleted ? (language === 'ta' ? 'தொகுதி வயது' : 'BATCH AGE') : (language === 'ta' ? 'பதிவு நிலை' : 'RECORD LOG')}
+              title={isBatchCompleted ? (language === 'ta' ? 'மொத்த நாட்கள்' : 'TOTAL FLOCK AGE') : t('lastEntryDate')}
+              value={lastRecord ? lastRecord.recordDate : (language === 'ta' ? 'பதிவு இல்லை' : 'No Entries')}
+              unitLabel={
+                isBatchCompleted
+                  ? (language === 'ta' ? `நாள் ${finalFlockAgeDay}` : `DAY ${finalFlockAgeDay}`)
+                  : (lastRecord ? (language === 'ta' ? `நாள் ${lastRecordFlockAgeDay}` : `DAY ${lastRecordFlockAgeDay}`) : (language === 'ta' ? 'தேதி' : 'DATE'))
+              }
+              icon={Calendar}
+              iconImage={dateBadge}
+              theme="emerald"
+              statusPill={{
+                text: isBatchCompleted
+                  ? (language === 'ta' ? 'முடிந்தது' : 'Completed')
+                  : (lastRecord ? (language === 'ta' ? `${totalRecords} பதிவுகள்` : `${totalRecords} Entries`) : (language === 'ta' ? 'பதிவு இல்லை' : 'No records')),
+                variant: isBatchCompleted ? 'good' : (lastRecord ? 'info' : 'neutral')
+              }}
+              footerPill={
+                isBatchCompleted
+                  ? (language === 'ta' ? `தொகுதி முடிந்தது (${totalRecords})` : `Batch Completed (${totalRecords})`)
+                  : (lastRecord ? t('mostRecentRecordDate') : (language === 'ta' ? 'தினசரி பதிவு இல்லை' : 'No daily records yet'))
+              }
+              footerRight={language === 'ta' ? `மொத்தம்: ${totalRecords}` : `Total: ${totalRecords} entries`}
+            />
+
+            {/* 2. Last Daily Mortality / Total Mortality */}
+            <DashboardKpiCard
+              eyebrow={language === 'ta' ? 'மந்தை இழப்புகள்' : 'FLOCK LOSSES'}
+              title={isBatchCompleted ? (language === 'ta' ? 'மொத்த இறப்பு' : 'TOTAL MORTALITY') : t('lastDailyMortality')}
+              value={isBatchCompleted ? totalMortality.toLocaleString() : (lastRecord ? `${lastRecord.mortalityCount}` : '0')}
+              unitLabel={language === 'ta' ? 'இறப்பு' : 'MORTALITY'}
+              icon={AlertTriangle}
+              iconImage={mortalityBadge}
+              theme="amber"
+              metricBadge={
+                isBatchCompleted
+                  ? {
+                      value: `${mortalityPct}%`,
+                      subtext: language === 'ta' ? 'இறப்பு விகிதம்' : 'Mortality Rate',
+                      variant: mortalityVariant
+                    }
+                  : {
+                      value: `${totalMortality.toLocaleString()}`,
+                      subtext: language === 'ta' ? `மொத்தம் (${mortalityPct}%)` : `Total (${mortalityPct}%)`,
+                      variant: mortalityVariant
+                    }
+              }
+              footerPill={
+                !lastRecord && !isBatchCompleted
+                  ? (language === 'ta' ? 'இறப்பு பதிவு இல்லை' : 'No mortality logged')
+                  : activeMortCount === 0
+                  ? (language === 'ta' ? 'இயல்பு • 0 இறப்பு' : 'Normal • 0 Deaths')
+                  : (language === 'ta' ? `பதிவு: ${lastRecord?.recordDate || ''}` : `Logged: ${lastRecord?.recordDate || ''}`)
+              }
+              footerRight={
+                isBatchCompleted
+                  ? (language === 'ta' ? 'மொத்த இறப்பு எண்ணிக்கை' : 'Cumulative mortality')
+                  : (language === 'ta' ? `விகிதம்: ${mortalityPct}%` : `Rate: ${mortalityPct}%`)
+              }
+            />
+
+            {/* 3. Last Feed Consumed / Total Feed Consumed */}
+            <DashboardKpiCard
+              eyebrow={language === 'ta' ? 'ஊட்டச்சத்து & தீவனம்' : 'NUTRITION & FEED'}
+              title={isBatchCompleted ? (language === 'ta' ? 'மொத்த தீவனப் பயன்பாடு' : 'TOTAL FEED CONSUMED') : t('lastFeedConsumed')}
+              statsBreakdown={
+                isBatchCompleted
+                  ? [
+                      { label: t('consumed'), value: `${displayConsumedBagsStr} Bags`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
+                      { label: t('eatBird'), value: `${finalFeedPerBirdGram} g`, labelColor: 'text-orange-600', valueColor: 'text-orange-600' },
+                      { label: t('target'), value: `${cumulativeTargetGramPerBird} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' }
+                    ]
+                  : lastRecord
                   ? [
                       { label: t('consumed'), value: `${lastRecordBags} Bags${lastRecordLooseKg > 0 ? ` + ${lastRecordLooseKg}kg` : ''}`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
                       { label: t('eatBird'), value: `${lastRecordPerBirdGram} g`, labelColor: 'text-orange-600', valueColor: 'text-orange-600' },
                       { label: t('target'), value: `${lastRecordTargetGram} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' }
                     ]
-                  : null)
-          }
-          value={isBatchCompleted ? `${displayConsumedBagsStr} Bags (${finalFeedPerBirdGram} g/bird)` : (lastRecord ? `${lastRecordBags} Bags${lastRecordLooseKg > 0 ? ` & ${lastRecordLooseKg} kg` : ''} (${lastRecordPerBirdGram} g/bird)` : '0 Bags')}
-          subtext={isBatchCompleted ? (language === 'ta' ? 'முடிவுற்ற தொகுதியின் மொத்த தீவனப் பயன்பாடு' : 'Total feed consumed for completed batch') : (lastRecord ? `Day ${lastRecordFlockAgeDay} Target: ${lastRecordTargetGram} g/bird (${lastRecord.recordDate})` : 'No feed logged')}
-          icon={Package}
-          color="blue"
-        />
-        <StatCard
-          title={isBatchCompleted ? (language === 'ta' ? 'இறுதி சராசரி எடை' : 'FINAL AVG WEIGHT') : t('lastAvgWeight')}
-          statsBreakdown={
-            isBatchCompleted
-              ? [
-                  { label: t('actual'), value: `${dispatchedAvgWeightGrams} g`, labelColor: 'text-slate-600', valueColor: 'text-slate-900' },
-                  { label: t('target'), value: `${finalDayTargetWeightGram} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' },
-                  { label: t('diff'), value: `${finalDayWeightDiff > 0 ? '+' : ''}${finalDayWeightDiff} g`, labelColor: finalDayWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600', valueColor: finalDayWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600' }
-                ]
-              : (lastRecord
+                  : null
+              }
+              value={isBatchCompleted ? `${displayConsumedBagsStr} Bags` : '0 Bags'}
+              unitLabel={language === 'ta' ? 'பைகள்' : 'BAGS'}
+              icon={Wheat}
+              iconImage={feedBadge}
+              theme="teal"
+              statusPill={
+                !isBatchCompleted && !lastRecord
+                  ? { text: language === 'ta' ? 'பதிவு இல்லை' : 'No feed logged', variant: 'neutral' }
+                  : null
+              }
+              footerPill={
+                isBatchCompleted
+                  ? (language === 'ta' ? `மொத்தம்: ${totalFeedConsumedKg.toLocaleString()} kg` : `Total: ${totalFeedConsumedKg.toLocaleString()} kg`)
+                  : (lastRecord ? `Day ${lastRecordFlockAgeDay} • ${lastRecordTotalKg} kg` : (language === 'ta' ? 'தீவனப் பதிவு இல்லை' : 'No feed logged'))
+              }
+              footerRight={
+                isBatchCompleted
+                  ? (language === 'ta' ? `இலக்கு: ${cumulativeTargetGramPerBird} g/bird` : `Target: ${cumulativeTargetGramPerBird} g/bird`)
+                  : (lastRecord ? (language === 'ta' ? `இலக்கு: ${lastRecordTargetGram} g/bird` : `Target: ${lastRecordTargetGram} g/bird`) : 'Target: --')
+              }
+            />
+
+            {/* 4. Last Avg Weight / Final Avg Weight */}
+            <DashboardKpiCard
+              eyebrow={language === 'ta' ? 'எடை கண்காணிப்பு' : 'WEIGHT MONITORING'}
+              title={isBatchCompleted ? (language === 'ta' ? 'இறுதி சராசரி எடை' : 'FINAL AVG WEIGHT') : t('lastAvgWeight')}
+              statsBreakdown={
+                isBatchCompleted
+                  ? [
+                      { label: t('actual'), value: `${dispatchedAvgWeightGrams} g`, labelColor: 'text-slate-600', valueColor: 'text-slate-900' },
+                      { label: t('target'), value: `${finalDayTargetWeightGram} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' },
+                      { label: t('diff'), value: `${finalDayWeightDiff > 0 ? '+' : ''}${finalDayWeightDiff} g`, labelColor: finalDayWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600', valueColor: finalDayWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600' }
+                    ]
+                  : lastRecord
                   ? [
                       { label: t('actual'), value: `${lastRecord.averageWeight} g`, labelColor: 'text-slate-600', valueColor: 'text-slate-900' },
                       { label: t('target'), value: `${lastRecordTargetWeightGram} g`, labelColor: 'text-blue-600', valueColor: 'text-blue-600' },
                       { label: t('diff'), value: `${lastRecordWeightDiff > 0 ? '+' : ''}${lastRecordWeightDiff} g`, labelColor: lastRecordWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600', valueColor: lastRecordWeightDiff < 0 ? 'text-rose-600' : 'text-emerald-600' }
                     ]
-                  : null)
-          }
-          value={isBatchCompleted ? `${dispatchedAvgWeightGrams} g` : (lastRecord ? `${lastRecord.averageWeight} g` : '0 g')}
-          subtext={
-            isBatchCompleted
-              ? (language === 'ta' ? 'விற்பனை தரவு அடிப்படையிலான சராசரி எடை' : 'Dispatched Avg Weight (Total Wt / Dispatched Birds)')
-              : (lastRecord
-                  ? `Day ${lastRecordFlockAgeDay} Target: ${lastRecordTargetWeightGram} g (${lastRecordWeightDiff > 0 ? '+' : ''}${lastRecordWeightDiff} g vs target)`
-                  : 'No weight logged')
-          }
-          icon={Scale}
-          color="emerald"
-        />
-      </div>
+                  : null
+              }
+              value={isBatchCompleted ? `${dispatchedAvgWeightGrams} g` : '0 g'}
+              unitLabel={language === 'ta' ? 'சராசரி எடை' : 'AVERAGE WEIGHT'}
+              icon={Scale}
+              iconImage={weightBadge}
+              theme="sky"
+              statusPill={
+                !isBatchCompleted && !lastRecord
+                  ? { text: language === 'ta' ? 'பதிவுகள் இல்லை' : 'No records', variant: 'neutral', icon: TrendingUp }
+                  : null
+              }
+              footerPill={
+                isBatchCompleted
+                  ? (language === 'ta' ? 'விற்பனை சராசரி எடை' : 'Dispatched avg weight')
+                  : (lastRecord ? (language === 'ta' ? `நாள் ${lastRecordFlockAgeDay} பதிவு` : `Day ${lastRecordFlockAgeDay} logged`) : (language === 'ta' ? 'எடை பதிவு இல்லை' : 'No weight logged'))
+              }
+              footerRight={
+                isBatchCompleted
+                  ? (language === 'ta' ? `இலக்கு: ${finalDayTargetWeightGram.toLocaleString()} g` : `Target: ${finalDayTargetWeightGram.toLocaleString()} g`)
+                  : (lastRecord ? (language === 'ta' ? `இலக்கு: ${lastRecordTargetWeightGram.toLocaleString()} g` : `Target: ${lastRecordTargetWeightGram.toLocaleString()} g`) : 'Target: --')
+              }
+            />
+          </div>
+        );
+      })()}
 
       {errorMsg && (
         <div className="flex items-center gap-3 rounded-xl bg-rose-50 p-4 text-xs font-semibold text-rose-700 border border-rose-200">
@@ -741,7 +817,14 @@ export const DailyRecordsPage = () => {
           )}
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">{language === 'ta' ? 'பதிவு தேதி *' : 'Record Date *'}</label>
+            <div className="flex flex-wrap items-center justify-between mb-1 gap-1.5">
+              <label className="block text-xs font-bold text-slate-700">{language === 'ta' ? 'பதிவு தேதி *' : 'Record Date *'}</label>
+              {minDailyRecordDate && (
+                <span className="text-[10px] sm:text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 whitespace-nowrap">
+                  {language === 'ta' ? `நாள் 1 தொடக்கம்: ${minDailyRecordDate}` : `Starts Day 1: ${minDailyRecordDate}`}
+                </span>
+              )}
+            </div>
             <CustomDatePicker
               value={formData.recordDate}
               min={minDailyRecordDate}
@@ -751,6 +834,13 @@ export const DailyRecordsPage = () => {
               showPending={true}
               onChange={(newDate) => handleDateChange(newDate)}
             />
+            {minDailyRecordDate && todayStr < minDailyRecordDate && (
+              <p className="mt-1.5 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                {language === 'ta'
+                  ? `இந்தத் தொகுதிக்கான தினசரி பதிவுகள் ${minDailyRecordDate} அன்று தொடங்கும்.`
+                  : `Daily record entries for this batch open on ${minDailyRecordDate} (Day 1).`}
+              </p>
+            )}
           </div>
 
           <div>
@@ -804,7 +894,7 @@ export const DailyRecordsPage = () => {
 
           <div>
             <div className="flex flex-wrap items-center justify-between mb-1 gap-1.5">
-              <label className="block text-xs font-bold text-slate-700">{language === 'ta' ? 'தீவனப் பயன்பாடு *' : 'Feed Consumption *'}</label>
+              <label className="block text-xs font-bold text-slate-700">{language === 'ta' ? 'தீவனப் பயன்பாடு' : 'Feed Consumption'}</label>
               <span className="text-[10px] sm:text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 whitespace-nowrap">
                 {language === 'ta' ? `இலக்கு: ~${recommendedBags} பைகள் (${targetGramPerBird}g)` : `Target: ~${recommendedBags} Bags (${targetGramPerBird}g/bird)`}
               </span>
@@ -812,7 +902,7 @@ export const DailyRecordsPage = () => {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">{language === 'ta' ? 'பயன்படுத்திய தீவனப் பைகள் *' : 'Feed Bags Used (Whole Bags) *'}</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">{language === 'ta' ? 'பயன்படுத்திய தீவனப் பைகள்' : 'Feed Bags Used (Whole Bags)'}</label>
                 <div className="flex items-stretch rounded-xl border border-slate-200 overflow-hidden bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/20">
                   <button
                     type="button"
@@ -839,7 +929,7 @@ export const DailyRecordsPage = () => {
                       const val = e.target.value;
                       setFormData(prev => ({ ...prev, feedConsumptionBags: val }));
                     }}
-                    placeholder={language === 'ta' ? 'எ.கா. 2' : 'e.g. 2'}
+                    placeholder={language === 'ta' ? 'எ.கா. 0' : 'e.g. 0'}
                     className="w-full text-center py-2 px-3 text-sm font-bold text-slate-900 border-x border-slate-200 focus:outline-none disabled:bg-slate-50"
                   />
                   <button
@@ -1121,13 +1211,10 @@ export const DailyRecordsPage = () => {
                   const chickCount = Number(runningFlockMap[r.recordDate] ?? r.remainingChickCount ?? selectedBatch?.remainingChickCount ?? selectedBatch?.initialChickCount ?? 5000);
                   const perBirdEat = chickCount > 0 ? Math.round((totalKg * 1000) / chickCount) : 0;
 
-                  let rAgeDay = 1;
-                  if (selectedBatch?.chickArrivalDate && r.recordDate) {
-                    const arrDate = new Date(selectedBatch.chickArrivalDate);
-                    const rDate = new Date(r.recordDate);
-                    const diffMs = Math.max(0, rDate.getTime() - arrDate.getTime());
-                    rAgeDay = Math.min(45, Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1);
-                  }
+                  const rAgeDay = Math.min(
+                    45,
+                    calculateDayOfBatch(selectedBatch?.chickArrivalDate, r.recordDate, selectedBatch?.startDate)
+                  );
                   const rTargetWeight = AVERAGE_WEIGHT_TARGETS[rAgeDay] || 58;
                   const rWeightDiff = Number(r.averageWeight || 0) - rTargetWeight;
                   const rDiffStr = rWeightDiff > 0 ? `+${rWeightDiff}g` : `${rWeightDiff}g`;

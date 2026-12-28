@@ -1,7 +1,7 @@
 import { ref, get, set, update, remove, push, child, onValue, off } from 'firebase/database';
 import { db } from './firebase';
 import { FEED_CONSUMPTION_TARGETS, AVERAGE_WEIGHT_TARGETS } from '../constants/companyTargets';
-import { deductFeedStock, sortBatchesDescending } from '../utils/calculations';
+import { deductFeedStock, sortBatchesDescending, calculateCFCR, normalizeTraderKey, calculateBatchFinancialSummary } from '../utils/calculations';
 import { hashPassword } from '../utils/cryptoUtils';
 
 const MOCK_STORAGE_KEY = 'kg_poultry_local_db_v8';
@@ -13,6 +13,7 @@ const INITIAL_LOCAL_STATE = {
   dailyRecords: {},
   feedStocks: {},
   medicineRecords: {},
+  batchFinances: {},
   dispatches: {},
   boxSets: {},
   targets: { feedConsumption: FEED_CONSUMPTION_TARGETS, averageWeight: AVERAGE_WEIGHT_TARGETS },
@@ -271,6 +272,7 @@ function getLocalDB() {
     parsed.dailyRecords = parsed.dailyRecords || {};
     parsed.feedStocks = parsed.feedStocks || {};
     parsed.medicineRecords = parsed.medicineRecords || {};
+    parsed.batchFinances = parsed.batchFinances || {};
     parsed.dispatches = parsed.dispatches || {};
     parsed.boxSets = parsed.boxSets || {};
     parsed.invoices = parsed.invoices || [];
@@ -288,6 +290,13 @@ function getLocalDB() {
       for (const [bId, val] of Object.entries(parsed.feedStocks)) {
         if (val && !Array.isArray(val) && typeof val === 'object') {
           parsed.feedStocks[bId] = Object.values(val).filter(Boolean);
+        }
+      }
+    }
+    if (parsed.batchFinances && typeof parsed.batchFinances === 'object') {
+      for (const [bId, val] of Object.entries(parsed.batchFinances)) {
+        if (val && !Array.isArray(val) && typeof val === 'object') {
+          parsed.batchFinances[bId] = Object.values(val).filter(Boolean);
         }
       }
     }
@@ -622,6 +631,21 @@ export function initRealtimeSync() {
       }
     }, () => {});
 
+    onValue(ref(db, 'batchFinances'), (snapshot) => {
+      const local = getLocalDB();
+      local.batchFinances = local.batchFinances || {};
+      const incoming = snapshot.exists() ? (snapshot.val() || {}) : {};
+      const batchIds = new Set([...Object.keys(local.batchFinances), ...Object.keys(incoming)]);
+      for (const bId of batchIds) {
+        const cloudVal = incoming[bId];
+        local.batchFinances[bId] = mergeFinanceWithPending(bId, cloudVal);
+      }
+      saveLocalDB(local);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kg_sync_completed', { detail: { node: 'batchFinances' } }));
+      }
+    }, () => {});
+
     onValue(ref(db, 'boxSets'), (snapshot) => {
       if (snapshot.exists()) {
         const local = getLocalDB();
@@ -810,6 +834,14 @@ export async function dbDeleteBatch(batchId) {
   // 4. Local cascade: Delete medicine records
   if (local.medicineRecords) delete local.medicineRecords[batchId];
 
+  // 4b. Local cascade: Delete batch finance (income & expense) records
+  if (local.batchFinances) delete local.batchFinances[batchId];
+  for (const [entryId, info] of pendingFinanceUpserts.entries()) {
+    if (info?.batchId === batchId) {
+      pendingFinanceUpserts.delete(entryId);
+    }
+  }
+
   // 5. Local cascade: Delete dispatches and boxSets for this batch
   const deletedDispatchIds = [];
   if (local.dispatches && typeof local.dispatches === 'object') {
@@ -859,7 +891,8 @@ export async function dbDeleteBatch(batchId) {
       cloudRemove(`batches/${batchId}`),
       cloudRemove(`dailyRecords/${batchId}`),
       cloudRemove(`feedStocks/${batchId}`),
-      cloudRemove(`medicineRecords/${batchId}`)
+      cloudRemove(`medicineRecords/${batchId}`),
+      cloudRemove(`batchFinances/${batchId}`)
     ];
 
     // Find and delete matching dispatches and boxSets in cloud
@@ -1240,6 +1273,142 @@ export async function dbDeleteMedicineRecord(batchId, recordId) {
 
   queueCloudTask(async () => {
     await cloudRemove(`medicineRecords/${batchId}/${recordId}`);
+  });
+}
+
+// BATCH FINANCES — INCOME & EXPENSE (Flexible across Draft, Active & Completed batches)
+// Tracks in-flight cloud saves/deletes so background cloudGet() never overwrites fresh local mutations.
+const pendingFinanceUpserts = new Map(); // entryId -> { batchId, entry }
+const pendingFinanceDeletes = new Set(); // entryId
+
+function normalizeFinanceList(raw) {
+  return Array.isArray(raw)
+    ? raw.filter(Boolean)
+    : (raw && typeof raw === 'object' ? Object.values(raw).filter(Boolean) : []);
+}
+
+function mergeFinanceWithPending(batchId, cloudList) {
+  const byId = new Map();
+  for (const item of normalizeFinanceList(cloudList)) {
+    if (!item || !item.id) continue;
+    if (pendingFinanceDeletes.has(item.id)) continue;
+    byId.set(item.id, item);
+  }
+  for (const [entryId, info] of pendingFinanceUpserts.entries()) {
+    if (info && info.batchId === batchId && !pendingFinanceDeletes.has(entryId)) {
+      byId.set(entryId, info.entry);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export async function dbGetBatchFinances(batchId, forceCloud = false) {
+  if (!batchId) return [];
+  const local = getLocalDB();
+  const hasBatchKey = Boolean(local?.batchFinances && Object.prototype.hasOwnProperty.call(local.batchFinances, batchId));
+  const rawCached = hasBatchKey ? local.batchFinances[batchId] : null;
+  const cached = hasBatchKey ? mergeFinanceWithPending(batchId, rawCached) : [];
+
+  const syncFromCloud = async () => {
+    try {
+      const snap = await cloudGet(`batchFinances/${batchId}`);
+      const cloudList = snap.exists() ? normalizeFinanceList(snap.val()) : [];
+      const merged = mergeFinanceWithPending(batchId, cloudList);
+      const freshLocal = getLocalDB();
+      if (!freshLocal.batchFinances) freshLocal.batchFinances = {};
+      freshLocal.batchFinances[batchId] = merged;
+      saveLocalDB(freshLocal);
+      return merged;
+    } catch (err) {
+      console.error(`dbGetBatchFinances error fetching for batch ${batchId}:`, err);
+    }
+    const fallbackRaw = getLocalDB()?.batchFinances?.[batchId];
+    return mergeFinanceWithPending(batchId, fallbackRaw);
+  };
+
+  if (hasBatchKey && !forceCloud) {
+    // Only refresh from cloud in background when no finance mutations for this batch are currently in-flight
+    let hasPendingForBatch = false;
+    for (const info of pendingFinanceUpserts.values()) {
+      if (info?.batchId === batchId) {
+        hasPendingForBatch = true;
+        break;
+      }
+    }
+    if (!hasPendingForBatch && pendingFinanceDeletes.size === 0) {
+      syncFromCloud().catch(() => {});
+    }
+    return cached;
+  }
+
+  return await syncFromCloud();
+}
+
+export async function dbSaveBatchFinance(batchId, entryData) {
+  if (!batchId) throw new Error('batchId is required');
+  const nowIso = new Date().toISOString();
+  const entryId = entryData.id || `fin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const entry = {
+    ...entryData,
+    id: entryId,
+    batchId,
+    type: entryData.type === 'income' ? 'income' : 'expense',
+    amount: parseFloat(Number(entryData.amount || 0).toFixed(2)),
+    createdAt: entryData.createdAt || nowIso,
+    updatedAt: nowIso
+  };
+
+  pendingFinanceDeletes.delete(entryId);
+  pendingFinanceUpserts.set(entryId, { batchId, entry });
+
+  const local = getLocalDB();
+  if (!local.batchFinances) local.batchFinances = {};
+  const list = normalizeFinanceList(local.batchFinances[batchId]);
+
+  const idx = list.findIndex(item => item && item.id === entryId);
+  if (idx >= 0) {
+    list[idx] = entry;
+  } else {
+    list.push(entry);
+  }
+  local.batchFinances[batchId] = list;
+  saveLocalDB(local);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('kg_records_updated', { detail: { batchId, financeId: entryId, source: 'finance' } }));
+  }
+
+  queueCloudTask(async () => {
+    await cloudSet(`batchFinances/${batchId}/${entryId}`, entry);
+    // Clear pending marker only if this exact revision is still the latest pending write
+    const current = pendingFinanceUpserts.get(entryId);
+    if (current && current.entry.updatedAt === entry.updatedAt) {
+      pendingFinanceUpserts.delete(entryId);
+    }
+  });
+
+  return entry;
+}
+
+export async function dbDeleteBatchFinance(batchId, entryId) {
+  if (!batchId || !entryId) return;
+
+  pendingFinanceUpserts.delete(entryId);
+  pendingFinanceDeletes.add(entryId);
+
+  const local = getLocalDB();
+  if (!local.batchFinances) local.batchFinances = {};
+  const list = normalizeFinanceList(local.batchFinances[batchId]);
+  local.batchFinances[batchId] = list.filter(item => item && item.id !== entryId);
+  saveLocalDB(local);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('kg_records_updated', { detail: { batchId, financeId: entryId, deleted: true, source: 'finance' } }));
+  }
+
+  queueCloudTask(async () => {
+    await cloudRemove(`batchFinances/${batchId}/${entryId}`);
+    pendingFinanceDeletes.delete(entryId);
   });
 }
 
@@ -1767,6 +1936,7 @@ export async function dbGetBatchHistoryData(batchId) {
     const dailyRecords = Object.values(rawDailyMap || {}).sort((a, b) => (a.recordDate || '').localeCompare(b.recordDate || ''));
     const feedArrivals = (await dbGetFeedArrivals(currentBatchId)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     const medicineRecords = (await dbGetMedicineRecords(currentBatchId)).sort((a, b) => (a.date || a.createdAt || '').localeCompare(b.date || b.createdAt || ''));
+    const financeEntries = (await dbGetBatchFinances(currentBatchId)).sort((a, b) => (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || ''));
     const batchDispatches = dispatches.filter(d => d.batchId === currentBatchId);
 
     // Aggregations
@@ -1799,7 +1969,9 @@ export async function dbGetBatchHistoryData(batchId) {
     const enrichedDispatches = [];
 
     for (const d of batchDispatches) {
-      const traderName = d.vehicleName || d.customerName || d.traderName || 'General Trader';
+      const rawTraderName = d.vehicleName || d.customerName || d.traderName || 'General Trader';
+      const displayTraderName = String(rawTraderName).trim().replace(/\s+/g, ' ') || 'General Trader';
+      const traderKey = normalizeTraderKey(displayTraderName);
       const inv = invoices.find(i => i.dispatchId === d.id || i.id === d.id);
       const sets = await dbGetBoxSets(d.id);
 
@@ -1816,10 +1988,11 @@ export async function dbGetBatchHistoryData(batchId) {
       totalDispatchedBirds += dBirds;
       totalCratesCount += dCrates;
 
-      if (!traderMap[traderName]) {
-        traderMap[traderName] = {
-          name: traderName,
-          traderName: traderName,
+      if (!traderMap[traderKey]) {
+        traderMap[traderKey] = {
+          traderKey,
+          name: displayTraderName,
+          traderName: displayTraderName,
           birdsCount: 0,
           totalBirds: 0,
           totalWeight: 0,
@@ -1829,18 +2002,19 @@ export async function dbGetBatchHistoryData(batchId) {
           totalAmount: 0
         };
       }
-      traderMap[traderName].birdsCount += dBirds;
-      traderMap[traderName].totalBirds += dBirds;
-      traderMap[traderName].totalWeight += dWeight;
-      traderMap[traderName].cratesCount += dCrates;
-      traderMap[traderName].totalCrates += dCrates;
-      traderMap[traderName].dispatchCount += 1;
+      traderMap[traderKey].birdsCount += dBirds;
+      traderMap[traderKey].totalBirds += dBirds;
+      traderMap[traderKey].totalWeight += dWeight;
+      traderMap[traderKey].cratesCount += dCrates;
+      traderMap[traderKey].totalCrates += dCrates;
+      traderMap[traderKey].dispatchCount += 1;
       if (inv && inv.totalAmount) {
-        traderMap[traderName].totalAmount += Number(inv.totalAmount);
+        traderMap[traderKey].totalAmount += Number(inv.totalAmount);
       }
 
       enrichedDispatches.push({
         ...d,
+        traderKey,
         calculatedBirds: dBirds,
         calculatedWeight: dWeight,
         calculatedCrates: dCrates,
@@ -1861,12 +2035,15 @@ export async function dbGetBatchHistoryData(batchId) {
       : (dailyRecords.length > 0 ? Number(dailyRecords[dailyRecords.length - 1].averageWeight || 0) / 1000 : 0);
 
     let fcr = 0;
+    let cfcr = 0;
     const totalLiveWeightKg = totalDispatchedWeight > 0 ? totalDispatchedWeight : (remainingChickCount * avgBirdWeight);
     if (totalLiveWeightKg > 0 && totalFeedConsumedKg > 0) {
       fcr = parseFloat((totalFeedConsumedKg / totalLiveWeightKg).toFixed(2));
+      cfcr = calculateCFCR(fcr, avgBirdWeight) || 0;
     }
 
     const dispatchedAvgWeight = totalDispatchedBirds > 0 ? parseFloat((totalDispatchedWeight / totalDispatchedBirds).toFixed(3)) : 0;
+    const financialSummary = calculateBatchFinancialSummary(financeEntries, totalDispatchedWeight);
 
     return {
       batch: selectedBatch,
@@ -1882,16 +2059,33 @@ export async function dbGetBatchHistoryData(batchId) {
       avgBirdWeight,
       dispatchedAvgWeight,
       fcr,
+      cfcr,
       traderBreakdown,
       dailyRecords,
       feedArrivals,
       medicineRecords,
+      financeEntries,
+      financialSummary,
       dispatches: enrichedDispatches
     };
   } catch (err) {
     console.error('dbGetBatchHistoryData error:', err);
     return null;
   }
+}
+
+// APP VERSION CONFIG (In-App Update Popup check from Firebase Realtime DB `appVersion` node)
+export async function dbGetAppVersionConfig() {
+  try {
+    const snap = await cloudGet('appVersion');
+    if (snap.exists()) {
+      const val = snap.val();
+      return val && typeof val === 'object' ? val : null;
+    }
+  } catch (err) {
+    console.warn('dbGetAppVersionConfig notice:', err?.message || err);
+  }
+  return null;
 }
 
 // Automatically initialize real-time sync when running in browser or mobile WebView

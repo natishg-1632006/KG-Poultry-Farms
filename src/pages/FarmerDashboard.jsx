@@ -2,14 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { dbGetBatches, dbGetDailyRecords, dbGetFeedArrivals, dbGetDispatches, dbSubscribeToBatches } from '../services/dbService';
-import { formatFeedStock, kgToBags, calculateActiveBatchFCR } from '../utils/calculations';
-import { KG_PER_BAG } from '../constants/companyTargets';
-import { StatCard } from '../components/common/StatCard';
+import { dbGetBatches, dbGetDailyRecords, dbGetFeedArrivals, dbGetDispatches, dbGetBatchFinances, dbSubscribeToBatches } from '../services/dbService';
+import { formatFeedStock, kgToBags, calculateActiveBatchFCR, calculateCFCR, calculateDayOfBatch, calculateBatchFinancialSummary } from '../utils/calculations';
+import { KG_PER_BAG, AVERAGE_WEIGHT_TARGETS } from '../constants/companyTargets';
+import { DashboardKpiCard } from '../components/common/DashboardKpiCard';
 import { Badge } from '../components/common/Badge';
 import { WeatherWidget } from '../components/common/WeatherWidget';
-import { ClipboardList, Wheat, Syringe, Truck, Activity, ArrowRight, Layers, AlertCircle, Scale, Calendar, ChevronDown } from 'lucide-react';
+import { BatchFinanceSummaryStrip } from '../components/finance/BatchFinanceSummaryStrip';
+import { HeartPulse, Wheat, Layers, AlertTriangle, Scale, TrendingUp, ChevronDown } from 'lucide-react';
 import { LoadingSpinner } from '../components/common/LoadingSpinner';
+import chicksBadge from '../assets/kpi/chicks-badge.jpg';
+import feedBadge from '../assets/kpi/feed-badge.jpg';
+import mortalityBadge from '../assets/kpi/mortality-badge.jpg';
+import weightBadge from '../assets/kpi/weight-badge.jpg';
+import fcrBadge from '../assets/kpi/fcr-badge.jpg';
+import cfcrBadge from '../assets/kpi/cfcr-badge.jpg';
 
 export const FarmerDashboard = () => {
   const { userProfile } = useAuth();
@@ -19,6 +26,7 @@ export const FarmerDashboard = () => {
   const [records, setRecords] = useState([]);
   const [feedArrivals, setFeedArrivals] = useState([]);
   const [dispatches, setDispatches] = useState([]);
+  const [financeEntries, setFinanceEntries] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const activeBatchRef = useRef(activeBatch);
@@ -48,13 +56,15 @@ export const FarmerDashboard = () => {
           Promise.all([
             dbGetDailyRecords(selected.id),
             dbGetFeedArrivals(selected.id),
-            dbGetDispatches()
-          ]).then(([rMap, fList, allDisp]) => {
+            dbGetDispatches(),
+            dbGetBatchFinances(selected.id)
+          ]).then(([rMap, fList, allDisp, finList]) => {
             if (!isMounted) return;
             const recordsArr = rMap && typeof rMap === 'object' ? Object.values(rMap) : [];
             setRecords(recordsArr.sort((a, b) => (b?.recordDate || '').localeCompare(a?.recordDate || '')));
             setFeedArrivals(Array.isArray(fList) ? fList : []);
             setDispatches((Array.isArray(allDisp) ? allDisp : []).filter(d => d && d.batchId === selected.id));
+            setFinanceEntries(Array.isArray(finList) ? finList : []);
           }).catch(err => console.warn('Realtime update load warning:', err));
         }
       }
@@ -91,15 +101,17 @@ export const FarmerDashboard = () => {
 
       if (selected) {
         try {
-          const [rMap, fList, allDisp] = await Promise.all([
+          const [rMap, fList, allDisp, finList] = await Promise.all([
             dbGetDailyRecords(selected.id),
             dbGetFeedArrivals(selected.id),
-            dbGetDispatches()
+            dbGetDispatches(),
+            dbGetBatchFinances(selected.id)
           ]);
           const recordsArr = rMap && typeof rMap === 'object' ? Object.values(rMap) : [];
           setRecords(recordsArr.sort((a, b) => (b?.recordDate || '').localeCompare(a?.recordDate || '')));
           setFeedArrivals(Array.isArray(fList) ? fList : []);
           setDispatches((Array.isArray(allDisp) ? allDisp : []).filter(d => d && d.batchId === selected.id));
+          setFinanceEntries(Array.isArray(finList) ? finList : []);
         } catch (subErr) {
           console.warn('Sub-collection load notice:', subErr);
         }
@@ -186,13 +198,10 @@ export const FarmerDashboard = () => {
     isBatchDone
   );
 
-  let flockAgeDays = 1;
-  if (activeBatch?.chickArrivalDate) {
-    const arrivalDate = new Date(activeBatch.chickArrivalDate);
-    const today = new Date();
-    const diffMs = Math.max(0, today.getTime() - arrivalDate.getTime());
-    flockAgeDays = Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
-  }
+  const todayStr = new Date().toISOString().split('T')[0];
+  const flockAgeDays = activeBatch
+    ? calculateDayOfBatch(activeBatch.chickArrivalDate, todayStr, activeBatch.startDate)
+    : 1;
 
   const displayChicksVal = isBatchDone
     ? `${totalDispatchedBirds.toLocaleString()} / ${initialChicks.toLocaleString()}`
@@ -205,6 +214,11 @@ export const FarmerDashboard = () => {
   const dispatchedAvgWeightGrams = totalDispatchedBirds > 0
     ? Math.round((totalDispatchedWeight / totalDispatchedBirds) * 1000)
     : 0;
+
+  const effectiveAvgWeightForCFCR = (isBatchDone || totalDispatchedBirds > 0) && dispatchedAvgWeightGrams > 0
+    ? dispatchedAvgWeightGrams
+    : latestAvgWeight;
+  const activeCFCR = calculateCFCR(activeFCR, effectiveAvgWeightForCFCR);
 
   const displayAvgWeight = (isBatchDone || totalDispatchedBirds > 0) && dispatchedAvgWeightGrams > 0
     ? `${dispatchedAvgWeightGrams} g`
@@ -268,44 +282,156 @@ export const FarmerDashboard = () => {
         </div>
       ) : (
         <>
-          {/* 5 Essential KPI Cards Grid including FCR */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
-            <StatCard
-              title={t('chicksCount')}
-              value={displayChicksVal}
-              subtext={displayChicksSubtext}
-              icon={Activity}
-              color="emerald"
-            />
-            <StatCard
-              title={t('totalFeedConsumed')}
-              value={`${consumedStr} / ${arrivedStr} Bags`}
-              subtext={t('consumedTotalArrivedBags')}
-              icon={Wheat}
-              color="emerald"
-            />
-            <StatCard
-              title={t('totalMortality')}
-              value={totalMortality.toLocaleString()}
-              subtext={t('cumulativeMortality')}
-              icon={AlertCircle}
-              color="amber"
-            />
-            <StatCard
-              title={isBatchDone || totalDispatchedBirds > 0 ? (language === 'ta' ? 'அனுப்பப்பட்ட சராசரி எடை' : 'Dispatched Avg Weight') : t('latestAvgWeight')}
-              value={displayAvgWeight}
-              subtext={displayAvgWeightSubtext}
-              icon={Scale}
-              color="emerald"
-            />
-            <StatCard
-              title={language === 'ta' ? 'FCR விகிதம்' : 'FCR'}
-              value={activeFCR ? activeFCR : '—'}
-              subtext={activeFCR ? (language === 'ta' ? 'தீவன மாற்று விகிதம்' : 'Feed Conversion Ratio') : (language === 'ta' ? 'FCR தரவு இல்லை' : 'No FCR data')}
-              icon={Activity}
-              color="emerald"
-            />
-          </div>
+          {/* 6 KPI Cards Grid (2 x 3) matching modern design */}
+          {(() => {
+            const chicksBase = initialChicks > 0 ? initialChicks : 1;
+            const chicksActiveCount = isBatchDone ? totalDispatchedBirds : Number(remainingChicks);
+            const chicksPct = initialChicks > 0 ? Math.min(100, Math.round((chicksActiveCount / chicksBase) * 100)) : 0;
+
+            const feedPct = totalArrivedBagsFinal > 0
+              ? Math.min(100, Math.round((totalFeedConsumedBags / totalArrivedBagsFinal) * 100))
+              : 0;
+
+            const mortalityPctVal = initialChicks > 0 ? ((totalMortality / initialChicks) * 100) : 0;
+            const mortalityPctStr = `${mortalityPctVal.toFixed(1)}%`;
+            const mortalityVariant = mortalityPctVal > 5 ? 'danger' : mortalityPctVal > 3 ? 'warn' : 'good';
+            const mortalityStatusLabel = totalMortality === 0
+              ? (language === 'ta' ? 'இயல்பு • 0 இறப்பு' : 'Normal • 0 Deaths')
+              : mortalityPctVal > 5
+              ? (language === 'ta' ? `உயர் இறப்பு • ${totalMortality.toLocaleString()}` : `High • ${totalMortality.toLocaleString()} Deaths`)
+              : (language === 'ta' ? `மொத்த இறப்பு • ${totalMortality.toLocaleString()}` : `${totalMortality.toLocaleString()} Total Deaths`);
+
+            const latestWeightDay = latestRecord && activeBatch
+              ? Math.min(42, calculateDayOfBatch(activeBatch.chickArrivalDate, latestRecord.recordDate, activeBatch.startDate))
+              : Math.min(42, Math.max(1, flockAgeDays));
+            const targetWeightGrams = AVERAGE_WEIGHT_TARGETS[latestWeightDay] || null;
+            const activeWeightGrams = (isBatchDone || totalDispatchedBirds > 0) && dispatchedAvgWeightGrams > 0
+              ? dispatchedAvgWeightGrams
+              : latestAvgWeight;
+            const weightDiff = activeWeightGrams > 0 && targetWeightGrams ? (activeWeightGrams - targetWeightGrams) : null;
+
+            const getRatioBadge = (val) => {
+              if (!val) return { text: language === 'ta' ? 'தரவு இல்லை' : 'Pending Data', variant: 'neutral' };
+              if (val <= 1.55) return { text: language === 'ta' ? 'சிறந்தது' : 'Excellent', variant: 'good' };
+              if (val <= 1.65) return { text: language === 'ta' ? 'நல்லது' : 'Good', variant: 'good' };
+              if (val <= 1.75) return { text: language === 'ta' ? 'சராசரி' : 'Average', variant: 'warn' };
+              return { text: language === 'ta' ? 'கவனம் தேவை' : 'Needs Check', variant: 'danger' };
+            };
+
+            return (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {/* 1. Chicks Count */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மந்தை நலம்' : 'FLOCK HEALTH'}
+                  title={t('chicksCount')}
+                  value={displayChicksVal}
+                  unitLabel={language === 'ta' ? 'குஞ்சுகள்' : 'CHICKS'}
+                  icon={HeartPulse}
+                  iconImage={chicksBadge}
+                  theme="emerald"
+                  ringPercent={chicksPct}
+                  footerPill={
+                    isBatchDone
+                      ? (language === 'ta' ? `${chicksPct}% விற்பனை` : `${chicksPct}% Dispatched`)
+                      : (language === 'ta' ? `${chicksPct}% இருப்பு` : `${chicksPct}% Stocked`)
+                  }
+                  footerRight={
+                    isBatchDone
+                      ? (language === 'ta' ? `விற்பனை: ${totalDispatchedBirds.toLocaleString()} | ஆரம்பம்: ${initialChicks.toLocaleString()}` : `Sold: ${totalDispatchedBirds.toLocaleString()} | Initial: ${initialChicks.toLocaleString()}`)
+                      : (language === 'ta' ? `உயிர்: ${Number(remainingChicks).toLocaleString()} | ஆரம்பம்: ${initialChicks.toLocaleString()}` : `Live: ${Number(remainingChicks).toLocaleString()} | Initial: ${initialChicks.toLocaleString()}`)
+                  }
+                />
+
+                {/* 2. Total Feed Consumed */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'ஊட்டச்சத்து & தீவனம்' : 'NUTRITION & FEED'}
+                  title={t('totalFeedConsumed')}
+                  value={`${consumedStr} / ${arrivedStr}`}
+                  unitLabel={language === 'ta' ? 'பைகள்' : 'BAGS'}
+                  icon={Wheat}
+                  iconImage={feedBadge}
+                  theme="teal"
+                  ringPercent={feedPct}
+                  footerPill={language === 'ta' ? `${consumedStr} பைகள் பயன்பாடு` : `${consumedStr} Bags Consumed`}
+                  footerRight={language === 'ta' ? `மொத்த வரவு: ${arrivedStr} பைகள்` : `Total Arrived: ${arrivedStr} Bags`}
+                />
+
+                {/* 3. Total Mortality */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மந்தை இழப்புகள்' : 'FLOCK LOSSES'}
+                  title={t('totalMortality')}
+                  value={totalMortality.toLocaleString()}
+                  unitLabel={language === 'ta' ? 'இறப்பு' : 'MORTALITY'}
+                  icon={AlertTriangle}
+                  iconImage={mortalityBadge}
+                  theme="amber"
+                  metricBadge={{
+                    value: mortalityPctStr,
+                    subtext: language === 'ta' ? `${mortalityPctStr} இறப்பு விகிதம்` : `${mortalityPctStr} Mortality Rate`,
+                    variant: mortalityVariant
+                  }}
+                  footerPill={mortalityStatusLabel}
+                  footerRight={language === 'ta' ? 'மொத்த இறப்பு எண்ணிக்கை' : 'Cumulative mortality count'}
+                />
+
+                {/* 4. Latest / Dispatched Avg Weight */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'எடை கண்காணிப்பு' : 'WEIGHT MONITORING'}
+                  title={isBatchDone || totalDispatchedBirds > 0 ? (language === 'ta' ? 'அனுப்பப்பட்ட சராசரி எடை' : 'Dispatched Avg Weight') : t('latestAvgWeight')}
+                  value={displayAvgWeight}
+                  unitLabel={language === 'ta' ? 'சராசரி எடை' : 'AVERAGE WEIGHT'}
+                  icon={Scale}
+                  iconImage={weightBadge}
+                  theme="sky"
+                  statusPill={{
+                    text: activeWeightGrams > 0
+                      ? (weightDiff !== null
+                          ? `${weightDiff > 0 ? '+' : ''}${weightDiff} g vs target`
+                          : (language === 'ta' ? 'பதிவானது' : 'Logged'))
+                      : (language === 'ta' ? 'பதிவுகள் இல்லை' : 'No records'),
+                    variant: activeWeightGrams > 0 ? (weightDiff !== null && weightDiff < 0 ? 'warn' : 'good') : 'neutral',
+                    icon: TrendingUp
+                  }}
+                  footerPill={displayAvgWeightSubtext}
+                  footerRight={targetWeightGrams ? (language === 'ta' ? `இலக்கு: ${targetWeightGrams.toLocaleString()} g` : `Target: ${targetWeightGrams.toLocaleString()} g`) : (language === 'ta' ? 'இலக்கு: --' : 'Target: --')}
+                />
+
+                {/* 5. FCR */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'மாற்றுத் திறன்' : 'CONVERSION EFFICIENCY'}
+                  title={language === 'ta' ? 'தீவன மாற்று விகிதம் (FCR)' : 'Feed Conversion Ratio (FCR)'}
+                  value={activeFCR ? activeFCR : '—'}
+                  unitLabel="FCR"
+                  icon={TrendingUp}
+                  iconImage={fcrBadge}
+                  theme="indigo"
+                  statusPill={getRatioBadge(activeFCR)}
+                  footerPill={activeFCR ? (language === 'ta' ? 'தீவன மாற்று விகிதம்' : 'Live batch FCR calculated') : (language === 'ta' ? 'FCR தரவு இல்லை' : 'No FCR data available')}
+                  footerRight={language === 'ta' ? 'நிலையான இலக்கு: ~1.55' : 'Standard target: ~1.55'}
+                />
+
+                {/* 6. CFCR */}
+                <DashboardKpiCard
+                  eyebrow={language === 'ta' ? 'திருத்தப்பட்ட செயல்திறன்' : 'CUMULATIVE PERFORMANCE'}
+                  title={language === 'ta' ? 'திருத்தப்பட்ட FCR (CFCR)' : 'Corrected FCR (CFCR)'}
+                  value={activeCFCR ? activeCFCR : '—'}
+                  unitLabel="CFCR"
+                  icon={Scale}
+                  iconImage={cfcrBadge}
+                  theme="cyan"
+                  statusPill={getRatioBadge(activeCFCR)}
+                  footerPill={activeCFCR ? (language === 'ta' ? '2.0 kg நிலையான திருத்தம்' : 'Adjusted to 2.0 kg standard') : (language === 'ta' ? 'CFCR தரவு இல்லை' : 'No CFCR data available')}
+                  footerRight={language === 'ta' ? 'அடிப்படை எடை: 2.0 kg' : 'Std weight: 2.0 kg'}
+                />
+              </div>
+            );
+          })()}
+
+          {/* Income, Expense, Price/Kg & Final Earnings Summary */}
+          <BatchFinanceSummaryStrip
+            batch={activeBatch}
+            summary={calculateBatchFinancialSummary(financeEntries, totalDispatchedWeight)}
+          />
         </>
       )}
     </div>

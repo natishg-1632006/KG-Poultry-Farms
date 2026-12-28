@@ -16,6 +16,19 @@ const formatMedicineUnit = (unit) => {
   return unit;
 };
 
+const getDisplayQuantity = (record) => {
+  if (!record) return '-';
+  const val = [record.quantity, record.medicineQuantity, record.dosage, record.qty, record.amount].find(
+    v => v !== undefined && v !== null && String(v).trim() !== ''
+  );
+  const unit = [record.unit, record.medicineUnit].find(
+    u => u !== undefined && u !== null && String(u).trim() !== ''
+  );
+  if (val === undefined) return '-';
+  const formattedUnit = formatMedicineUnit(unit);
+  return formattedUnit ? `${val} ${formattedUnit}` : `${val}`;
+};
+
 export const MedicinePage = () => {
   const { userProfile, isFarmer } = useAuth();
   const { t, language } = useLanguage();
@@ -799,7 +812,7 @@ export const MedicinePage = () => {
                           {language === 'ta' ? 'அளவு' : 'Quantity'}
                         </span>
                         <span className="text-xs font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200/60 inline-block">
-                          {(r.quantity ?? r.medicineQuantity ?? r.dosage) || '-'} {formatMedicineUnit(r.unit ?? r.medicineUnit)}
+                          {getDisplayQuantity(r)}
                         </span>
                       </div>
                     </div>
@@ -846,7 +859,7 @@ export const MedicinePage = () => {
                         <td className="py-3 px-2 font-bold text-slate-900">{r.date}</td>
                         <td className="py-3 px-2 font-bold text-teal-800">{r.medicineName}</td>
                         <td className="py-3 px-2 font-bold text-slate-700">
-                          {(r.quantity ?? r.medicineQuantity ?? r.dosage) || '-'} <span className="font-normal text-slate-500">{formatMedicineUnit(r.unit ?? r.medicineUnit)}</span>
+                          {getDisplayQuantity(r)}
                         </td>
                         <td className="py-3 px-2 text-slate-600">{r.reason}</td>
                         <td className="py-3 px-2 text-right">
@@ -999,7 +1012,7 @@ export const MedicinePage = () => {
                       {language === 'ta' ? 'அளவு' : 'Dosage / Quantity'}
                     </span>
                     <span className="text-sm font-black text-emerald-950">
-                      {(viewingRecordDetail.quantity ?? viewingRecordDetail.medicineQuantity ?? viewingRecordDetail.dosage) || '-'} {formatMedicineUnit(viewingRecordDetail.unit ?? viewingRecordDetail.medicineUnit)}
+                      {getDisplayQuantity(viewingRecordDetail)}
                     </span>
                   </div>
                 </div>

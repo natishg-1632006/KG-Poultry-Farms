@@ -13,7 +13,10 @@ import {
   dbDeleteDispatch,
   dbAddMedicineRecord,
   dbDeleteMedicineRecord,
-  dbGetMedicineRecords
+  dbGetMedicineRecords,
+  dbGetBatchFinances,
+  dbSaveBatchFinance,
+  dbDeleteBatchFinance
 } from './dbService';
 
 describe('dbService Real-Time Synchronization', () => {
@@ -459,5 +462,49 @@ describe('dbService Real-Time Synchronization', () => {
 
     // Cleanup
     await dbDeleteBatch(testBatchId);
+  });
+
+  it('saves, updates, deletes batch finance entries including on Completed batches and cascades on batch delete', async () => {
+    const testBatchId = 'KG-FIN-TEST';
+    await dbSaveBatch({
+      id: testBatchId,
+      batchNumber: testBatchId,
+      batchName: 'Finance Test Batch',
+      status: 'Completed',
+      initialChickCount: 1000,
+      chickArrivalDate: '2026-10-01'
+    });
+
+    const inc = await dbSaveBatchFinance(testBatchId, {
+      id: 'fin-inc-1',
+      type: 'income',
+      date: '2026-11-15',
+      category: 'Bird Sales',
+      amount: 150000,
+      notes: 'Late trader settlement'
+    });
+    const exp = await dbSaveBatchFinance(testBatchId, {
+      id: 'fin-exp-1',
+      type: 'expense',
+      date: '2026-11-16',
+      category: 'Electricity / Power',
+      amount: 12000
+    });
+
+    let list = await dbGetBatchFinances(testBatchId);
+    expect(list.length).toBe(2);
+    expect(list.find(e => e.id === inc.id).amount).toBe(150000);
+
+    await dbSaveBatchFinance(testBatchId, { ...exp, amount: 15000 });
+    list = await dbGetBatchFinances(testBatchId);
+    expect(list.find(e => e.id === exp.id).amount).toBe(15000);
+
+    await dbDeleteBatchFinance(testBatchId, exp.id);
+    list = await dbGetBatchFinances(testBatchId);
+    expect(list.length).toBe(1);
+
+    await dbDeleteBatch(testBatchId);
+    list = await dbGetBatchFinances(testBatchId);
+    expect(list.length).toBe(0);
   });
 });

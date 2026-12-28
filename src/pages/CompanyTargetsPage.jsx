@@ -91,7 +91,7 @@ export const CompanyTargetsPage = () => {
   const actualsByDay = {};
   if (selectedBatch && dailyRecords.length > 0) {
     dailyRecords.forEach(r => {
-      const dayIdx = calculateDayOfBatch(selectedBatch.chickArrivalDate, r.recordDate);
+      const dayIdx = calculateDayOfBatch(selectedBatch.chickArrivalDate, r.recordDate, selectedBatch.startDate);
       if (dayIdx <= maxDays) {
         actualsByDay[dayIdx] = r;
       }

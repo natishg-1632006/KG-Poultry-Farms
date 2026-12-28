@@ -13,7 +13,9 @@ import { BatchesPage } from './pages/BatchesPage';
 import { DailyRecordsPage } from './pages/DailyRecordsPage';
 import { FeedPage } from './pages/FeedPage';
 import { MedicinePage } from './pages/MedicinePage';
+import { WaterMonitoringPage } from './pages/WaterMonitoringPage';
 import { DispatchPage } from './pages/DispatchPage';
+import { FinancePage } from './pages/FinancePage';
 import { CompanyTargetsPage } from './pages/CompanyTargetsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { InvoicesPage } from './pages/InvoicesPage';
@@ -22,6 +24,7 @@ import { BatchHistoryPage } from './pages/BatchHistoryPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 import { ScrollToTop } from './components/common/ScrollToTop';
+import { AppUpdateModal } from './components/common/AppUpdateModal';
 
 // Root redirect handler
 const IndexRedirect = () => {
@@ -36,6 +39,7 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <ScrollToTop />
+          <AppUpdateModal />
           <Routes>
             <Route path="/login" element={<LoginPage />} />
 
@@ -74,7 +78,9 @@ export default function App() {
               <Route path="daily-records" element={<DailyRecordsPage />} />
               <Route path="feed" element={<FeedPage />} />
               <Route path="medicine" element={<MedicinePage />} />
+              <Route path="water-monitoring" element={<Navigate to="/" replace />} />
               <Route path="dispatch" element={<DispatchPage />} />
+              <Route path="finance" element={<FinancePage />} />
               <Route path="reports" element={<ReportsPage />} />
               <Route path="invoices" element={<InvoicesPage />} />
               <Route path="admin/audit-logs" element={<AuditLogsPage />} />

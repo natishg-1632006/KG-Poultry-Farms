@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { dbGetBatches, dbGetDailyRecords, dbGetCompanyTargets, dbGetDispatches, dbGetFeedArrivals, dbSubscribeToBatches } from '../services/dbService';
-import { calculateDayOfBatch, calculateActiveBatchFCR } from '../utils/calculations';
+import { dbGetBatches, dbGetDailyRecords, dbGetCompanyTargets, dbGetDispatches, dbGetFeedArrivals, dbGetBatchFinances, dbSubscribeToBatches } from '../services/dbService';
+import { calculateDayOfBatch, calculateActiveBatchFCR, calculateBatchFinancialSummary, formatINR } from '../utils/calculations';
+import { getFinanceCategoryLabel } from '../constants/financeCategories';
 import {
   ResponsiveContainer,
   AreaChart,
   BarChart,
   Area,
   Bar,
+  Cell,
+  ReferenceLine,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -16,7 +19,7 @@ import {
   Legend,
   Line
 } from 'recharts';
-import { BarChart3, TrendingUp, Wheat, Activity, Bird, Scale, Layers, RotateCw } from 'lucide-react';
+import { BarChart3, TrendingUp, TrendingDown, Wheat, Activity, Bird, Scale, Layers, RotateCw, Wallet, IndianRupee } from 'lucide-react';
 import CustomSelect from '../components/common/CustomSelect';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 
@@ -51,6 +54,48 @@ const CustomTooltip = ({ active, payload, label, language }) => {
   return null;
 };
 
+const FinanceTooltip = ({ active, payload, label, isPerKg = false, showCompanyContext = false, language }) => {
+  if (active && payload && payload.length) {
+    const dataItem = payload[0]?.payload;
+    return (
+      <div className="rounded-2xl border border-slate-700/60 bg-slate-900/95 p-3.5 shadow-xl backdrop-blur-md text-white text-xs space-y-1.5 min-w-[190px] z-50">
+        <div className="font-black text-emerald-400 border-b border-slate-700/80 pb-1.5 flex items-center justify-between gap-2">
+          <span>{label}</span>
+          {dataItem?.batchName && dataItem.batchName !== label && (
+            <span className="text-[10px] text-slate-400 font-semibold truncate">{dataItem.batchName}</span>
+          )}
+        </div>
+        <div className="space-y-1 pt-0.5">
+          {payload.map((entry, idx) => (
+            <div key={idx} className="flex items-center justify-between gap-3 text-[11px] font-bold">
+              <span className="flex items-center gap-1.5 text-slate-300">
+                <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: entry.color || entry.fill }} />
+                <span>{entry.name}:</span>
+              </span>
+              <span className={`font-extrabold ${Number(entry.value) < 0 ? 'text-rose-400' : 'text-white'}`}>
+                {formatINR(entry.value, isPerKg)}{isPerKg ? ' / kg' : ''}
+              </span>
+            </div>
+          ))}
+          {showCompanyContext && dataItem && (
+            <div className="border-t border-slate-700/70 pt-1.5 mt-1 space-y-0.5 text-[10px] text-slate-300">
+              <div className="flex justify-between gap-3">
+                <span>{language === 'ta' ? 'நிறுவன இறுதி தொகை:' : 'Company Final Amt:'}</span>
+                <span className="font-bold text-white">{formatINR(dataItem.companyAmount || 0)}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span>{language === 'ta' ? 'விற்பனை எடை:' : 'Dispatched Wt:'}</span>
+                <span className="font-bold text-white">{Number(dataItem.totalDispatchedWeight || 0).toLocaleString()} kg</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return null;
+};
+
 export const ReportsPage = () => {
   const { userProfile } = useAuth();
   const { language } = useLanguage();
@@ -62,7 +107,9 @@ export const ReportsPage = () => {
   const [feedArrivals, setFeedArrivals] = useState([]);
   const [allDailyRecordsMap, setAllDailyRecordsMap] = useState({});
   const [allFeedArrivalsMap, setAllFeedArrivalsMap] = useState({});
+  const [allFinancesMap, setAllFinancesMap] = useState({});
   const [viewMode, setViewMode] = useState('single'); // 'single' | 'comparison'
+  const [reportSection, setReportSection] = useState('operations'); // 'operations' | 'finance'
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -121,26 +168,31 @@ export const ReportsPage = () => {
       setTargets(tObj);
       setDispatches(Array.isArray(dList) ? dList : []);
 
-      // Preload daily records and feed arrivals for all batches
+      // Preload daily records, feed arrivals, and finances for all batches
       const dailyMap = {};
       const feedMap = {};
+      const financeMap = {};
       await Promise.all(
         accessible.map(async (b) => {
           try {
-            const [m, f] = await Promise.all([
+            const [m, f, fin] = await Promise.all([
               dbGetDailyRecords(b.id),
-              dbGetFeedArrivals(b.id)
+              dbGetFeedArrivals(b.id),
+              dbGetBatchFinances(b.id)
             ]);
             dailyMap[b.id] = Object.values(m || {}).sort((x, y) => (x?.recordDate || '').localeCompare(y?.recordDate || ''));
             feedMap[b.id] = Array.isArray(f) ? f : [];
+            financeMap[b.id] = Array.isArray(fin) ? fin : [];
           } catch (_batchErr) {
             dailyMap[b.id] = [];
             feedMap[b.id] = [];
+            financeMap[b.id] = [];
           }
         })
       );
       setAllDailyRecordsMap(dailyMap);
       setAllFeedArrivalsMap(feedMap);
+      setAllFinancesMap(financeMap);
 
       if (accessible.length > 0) {
         setSelectedBatchId(prev => {
@@ -162,16 +214,19 @@ export const ReportsPage = () => {
 
   async function loadBatchRecords(bId) {
     try {
-      const [map, fList] = await Promise.all([
+      const [map, fList, finList] = await Promise.all([
         dbGetDailyRecords(bId),
-        dbGetFeedArrivals(bId)
+        dbGetFeedArrivals(bId),
+        dbGetBatchFinances(bId)
       ]);
       const sortedRecs = Object.values(map || {}).sort((a, b) => (a?.recordDate || '').localeCompare(b?.recordDate || ''));
       const feeds = Array.isArray(fList) ? fList : [];
+      const finances = Array.isArray(finList) ? finList : [];
       setDailyRecords(sortedRecs);
       setFeedArrivals(feeds);
       setAllDailyRecordsMap(prev => ({ ...prev, [bId]: sortedRecs }));
       setAllFeedArrivalsMap(prev => ({ ...prev, [bId]: feeds }));
+      setAllFinancesMap(prev => ({ ...prev, [bId]: finances }));
     } catch (err) {
       console.error('Failed loading daily records for reports:', err);
     }
@@ -183,7 +238,7 @@ export const ReportsPage = () => {
 
   // Prepare chart dataset for selected batch
   const chartData = dailyRecords.map((r) => {
-    const dayIdx = selectedBatch ? calculateDayOfBatch(selectedBatch.chickArrivalDate, r.recordDate) : 1;
+    const dayIdx = selectedBatch ? calculateDayOfBatch(selectedBatch.chickArrivalDate, r.recordDate, selectedBatch.startDate) : 1;
     const targetWeight = targets?.averageWeight?.[dayIdx] || 0;
     const targetFeed = targets?.feedConsumption?.[dayIdx] || 0;
     const actualFeedGramPerBird = r.remainingChickCount > 0 ? Math.round(((r.feedConsumption || 0) * 1000) / r.remainingChickCount) : 0;
@@ -291,6 +346,8 @@ export const ReportsPage = () => {
 
     const bDailyRecs = allDailyRecordsMap[b.id] || [];
     const bFeedArr = allFeedArrivalsMap[b.id] || [];
+    const bFinEntries = allFinancesMap[b.id] || [];
+    const bFin = calculateBatchFinancialSummary(bFinEntries, bDispatchedWeight);
 
     const bMortality = bDailyRecs.reduce((sum, r) => sum + (r.mortalityCount || 0), 0);
     const initialChicks = Number(b.initialChickCount || 0);
@@ -352,11 +409,34 @@ export const ReportsPage = () => {
       totalFeedKg: bFeedKg,
       avgWeightGrams: bAvgWeightGrams,
       totalDispatchedWeight: parseFloat(bDispatchedWeight.toFixed(2)),
-      fcr: fcr || 0
+      fcr: fcr || 0,
+      totalIncome: bFin.totalIncome,
+      totalExpense: bFin.totalExpense,
+      companyAmount: bFin.companyAmount,
+      netProfit: bFin.netProfit,
+      companyPricePerKg: bFin.companyPricePerKg ?? 0,
+      hasCompanyPrice: bFin.companyPricePerKg !== null,
+      profitPerKg: bFin.profitPerKg ?? 0,
+      hasProfitPerKg: bFin.profitPerKg !== null
     };
   });
 
+  // Selected batch financial summary for Single-Batch view
+  const selectedBatchFinance = calculateBatchFinancialSummary(
+    allFinancesMap[selectedBatchId] || [],
+    totalDispatchedWeight
+  );
+
   // Combined Totals Across All Batches for Comparison View KPI Cards
+  const overallIncome = parseFloat(batchSummaries.reduce((sum, b) => sum + b.totalIncome, 0).toFixed(2));
+  const overallExpense = parseFloat(batchSummaries.reduce((sum, b) => sum + b.totalExpense, 0).toFixed(2));
+  const overallProfit = parseFloat(batchSummaries.reduce((sum, b) => sum + b.netProfit, 0).toFixed(2));
+  const overallCompanyAmount = parseFloat(batchSummaries.reduce((sum, b) => sum + b.companyAmount, 0).toFixed(2));
+  const overallCompanyWeight = batchSummaries.reduce((sum, b) => sum + (b.companyAmount > 0 ? b.totalDispatchedWeight : 0), 0);
+  const overallCompanyPricePerKg = overallCompanyWeight > 0 ? parseFloat((overallCompanyAmount / overallCompanyWeight).toFixed(2)) : null;
+  const overallProfitWeight = batchSummaries.reduce((sum, b) => sum + ((b.totalIncome > 0 || b.totalExpense > 0) ? b.totalDispatchedWeight : 0), 0);
+  const overallProfitPerKg = overallProfitWeight > 0 ? parseFloat((overallProfit / overallProfitWeight).toFixed(2)) : null;
+
   const summaryTotals = {
     initialChicks: batchSummaries.reduce((sum, b) => sum + b.initialChicks, 0),
     dispatchedBirds: batchSummaries.reduce((sum, b) => sum + b.totalDispatchedBirds, 0),
@@ -365,9 +445,230 @@ export const ReportsPage = () => {
     feedBags: parseFloat(batchSummaries.reduce((sum, b) => sum + b.totalFeedBags, 0).toFixed(1)),
     feedKg: batchSummaries.reduce((sum, b) => sum + b.totalFeedKg, 0),
     dispatchedWeight: parseFloat(batchSummaries.reduce((sum, b) => sum + b.totalDispatchedWeight, 0).toFixed(2)),
+    overallIncome,
+    overallExpense,
+    overallProfit,
+    overallCompanyAmount,
+    overallCompanyPricePerKg,
+    overallProfitPerKg
   };
 
   const overallBirdsVal = summaryTotals.dispatchedBirds > 0 ? summaryTotals.dispatchedBirds : summaryTotals.liveBirds;
+
+  // Selected batch expense breakdown by category
+  const selectedExpenseMap = {};
+  for (const item of (allFinancesMap[selectedBatchId] || [])) {
+    if (!item || item.type !== 'expense') continue;
+    const label = getFinanceCategoryLabel('expense', item.category, language);
+    selectedExpenseMap[label] = (selectedExpenseMap[label] || 0) + Number(item.amount || 0);
+  }
+  const selectedBatchExpenseCategories = Object.entries(selectedExpenseMap)
+    .map(([category, amount]) => ({ category, amount: parseFloat(amount.toFixed(2)) }))
+    .sort((a, b) => b.amount - a.amount);
+
+  // Reusable 5 Financial Comparison Graphs Grid (shown in BOTH Single Batch & Batch Comparison Income & Expense views)
+  const financialComparisonCharts = (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      {/* Finance Chart 1: Company Price / Kg (Final Amount Given by Company ONLY) */}
+      <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-sky-100 p-2 text-sky-700">
+              <Scale className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {language === 'ta' ? 'நிறுவன கிலோ விலை ஒப்பீடு (₹/kg)' : 'Company Price / Kg Comparison'}
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {language === 'ta'
+                  ? 'நிறுவனம் வழங்கிய இறுதி தொகை ÷ விற்பனை எடை'
+                  : 'Final Amount Given by Company ÷ dispatched net kg'}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-xl px-2.5 py-1 text-xs font-black text-sky-700 bg-sky-50 border border-sky-100 shrink-0">
+            ₹/kg
+          </span>
+        </div>
+        <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={batchSummaries} margin={{ top: 10, right: 10, left: -5, bottom: 0 }} style={{ outline: 'none' }}>
+              <defs>
+                <linearGradient id="companyRateGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0ea5e9" stopOpacity={0.95} />
+                  <stop offset="100%" stopColor="#0369a1" stopOpacity={0.7} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+              <XAxis dataKey="batchNumber" tick={{ fontSize: 11, fill: '#64748b', fontWeight: 700 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v}`} />
+              <Tooltip content={<FinanceTooltip isPerKg showCompanyContext language={language} />} />
+              <Bar dataKey="companyPricePerKg" fill="url(#companyRateGrad)" name={language === 'ta' ? 'கிலோ விலை' : 'Company Price'} radius={[6, 6, 0, 0]} maxBarSize={36} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Finance Chart 2: Profit / Kg Comparison */}
+      <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-cyan-100 p-2 text-cyan-800">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {language === 'ta' ? 'ஒரு கிலோ லாப ஒப்பீடு (₹/kg)' : 'Profit / Kg Comparison'}
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {language === 'ta'
+                  ? 'தொகுதி வாரியான ஒரு கிலோ நிகர லாபம் / இழப்பு'
+                  : 'Net profit (or loss) earned per dispatched kg'}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-xl px-2.5 py-1 text-xs font-black text-cyan-800 bg-cyan-50 border border-cyan-100 shrink-0">
+            ₹/kg
+          </span>
+        </div>
+        <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={batchSummaries} margin={{ top: 10, right: 10, left: -5, bottom: 0 }} style={{ outline: 'none' }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+              <XAxis dataKey="batchNumber" tick={{ fontSize: 11, fill: '#64748b', fontWeight: 700 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v}`} />
+              <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="3 3" />
+              <Tooltip content={<FinanceTooltip isPerKg language={language} />} />
+              <Bar dataKey="profitPerKg" name={language === 'ta' ? 'கிலோ லாபம்' : 'Profit / Kg'} radius={[6, 6, 0, 0]} maxBarSize={36}>
+                {batchSummaries.map((entry, idx) => (
+                  <Cell key={`ppk-${idx}`} fill={entry.profitPerKg < 0 ? '#e11d48' : '#0891b2'} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Finance Chart 3: Total Income Comparison */}
+      <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700">
+              <TrendingUp className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {language === 'ta' ? 'மொத்த வரவு ஒப்பீடு (₹)' : 'Total Income Comparison'}
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {language === 'ta' ? 'அனைத்து வரவுப் பிரிவுகளும் சேர்த்து' : 'Total income recorded per batch (all categories)'}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-xl px-2.5 py-1 text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-100 shrink-0">
+            ₹
+          </span>
+        </div>
+        <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={batchSummaries} margin={{ top: 10, right: 10, left: 5, bottom: 0 }} style={{ outline: 'none' }}>
+              <defs>
+                <linearGradient id="incomeCompareGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10b981" stopOpacity={0.95} />
+                  <stop offset="100%" stopColor="#047857" stopOpacity={0.7} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+              <XAxis dataKey="batchNumber" tick={{ fontSize: 11, fill: '#64748b', fontWeight: 700 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`} />
+              <Tooltip content={<FinanceTooltip language={language} />} />
+              <Bar dataKey="totalIncome" fill="url(#incomeCompareGrad)" name={language === 'ta' ? 'மொத்த வரவு' : 'Total Income'} radius={[6, 6, 0, 0]} maxBarSize={36} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Finance Chart 4: Total Expense Comparison */}
+      <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-amber-100 p-2 text-amber-800">
+              <TrendingDown className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {language === 'ta' ? 'மொத்த செலவு ஒப்பீடு (₹)' : 'Total Expense Comparison'}
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {language === 'ta' ? 'தொகுதி வாரியான மொத்த செலவு' : 'Total expenses recorded per batch (all categories)'}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-xl px-2.5 py-1 text-xs font-black text-amber-800 bg-amber-50 border border-amber-100 shrink-0">
+            ₹
+          </span>
+        </div>
+        <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={batchSummaries} margin={{ top: 10, right: 10, left: 5, bottom: 0 }} style={{ outline: 'none' }}>
+              <defs>
+                <linearGradient id="expenseCompareGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.95} />
+                  <stop offset="100%" stopColor="#c2410c" stopOpacity={0.7} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+              <XAxis dataKey="batchNumber" tick={{ fontSize: 11, fill: '#64748b', fontWeight: 700 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`} />
+              <Tooltip content={<FinanceTooltip language={language} />} />
+              <Bar dataKey="totalExpense" fill="url(#expenseCompareGrad)" name={language === 'ta' ? 'மொத்த செலவு' : 'Total Expense'} radius={[6, 6, 0, 0]} maxBarSize={36} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Finance Chart 5: Final Profit / Loss Comparison (Full Width) */}
+      <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md transition-all space-y-4 lg:col-span-2">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-purple-100 p-2 text-purple-700">
+              <IndianRupee className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {language === 'ta' ? 'நம் நிகர லாப ஒப்பீடு (₹)' : 'Our Final Profit Comparison'}
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {language === 'ta'
+                  ? 'மொத்த வரவு − மொத்த செலவு (தொகுதி வாரியாக)'
+                  : 'Final net profit earned (or loss) per batch — Income − Expense'}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-xl px-2.5 py-1 text-xs font-black text-purple-700 bg-purple-50 border border-purple-100 shrink-0">
+            ₹ {language === 'ta' ? 'லாபம்' : 'Net'}
+          </span>
+        </div>
+        <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={batchSummaries} margin={{ top: 10, right: 10, left: 5, bottom: 0 }} style={{ outline: 'none' }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+              <XAxis dataKey="batchNumber" tick={{ fontSize: 11, fill: '#64748b', fontWeight: 700 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`} />
+              <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="3 3" />
+              <Tooltip content={<FinanceTooltip language={language} />} />
+              <Bar dataKey="netProfit" name={language === 'ta' ? 'நிகர லாபம்' : 'Final Profit'} radius={[6, 6, 0, 0]} maxBarSize={42}>
+                {batchSummaries.map((entry, idx) => (
+                  <Cell key={`prof-${idx}`} fill={entry.netProfit < 0 ? '#e11d48' : '#7c3aed'} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-6 pb-12">
@@ -422,6 +723,34 @@ export const ReportsPage = () => {
           </button>
         </div>
 
+        {/* Section Toggle Buttons - Farm Operations vs Income & Expense */}
+        <div className="grid grid-cols-2 w-full rounded-xl bg-slate-100 p-1 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setReportSection('operations')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2 px-3 text-xs sm:text-sm font-extrabold transition-all text-center cursor-pointer ${
+              reportSection === 'operations'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Activity className="h-4 w-4 shrink-0" />
+            <span>{language === 'ta' ? 'பண்ணை செயல்திறன்' : 'Flock & Performance'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportSection('finance')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2 px-3 text-xs sm:text-sm font-extrabold transition-all text-center cursor-pointer ${
+              reportSection === 'finance'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Wallet className="h-4 w-4 shrink-0" />
+            <span>{language === 'ta' ? 'வரவு & செலவு' : 'Income & Expense'}</span>
+          </button>
+        </div>
+
         {/* Batch Selector Dropdown (Visible only in Single Batch mode) */}
         {viewMode === 'single' && selectedBatch && (
           <div className="w-full">
@@ -440,7 +769,165 @@ export const ReportsPage = () => {
       {/* VIEW 1: SINGLE BATCH ANALYTICS */}
       {viewMode === 'single' && (
         <div className="space-y-6">
-          {chartData.length === 0 ? (
+          {reportSection === 'finance' ? (
+            <div className="space-y-6">
+              {/* Selected Batch Financial KPI Cards */}
+              <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+                <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-b from-sky-50/70 to-white p-4 shadow-2xs min-w-0">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-sky-700 truncate">
+                      {language === 'ta' ? 'நிறுவன கிலோ விலை' : 'COMPANY PRICE / KG'}
+                    </span>
+                    <Scale className="h-4 w-4 text-sky-600 shrink-0" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-slate-900 truncate">
+                    {selectedBatchFinance.companyPricePerKg !== null ? formatINR(selectedBatchFinance.companyPricePerKg, true) : '—'}
+                  </p>
+                  <span className="text-[10px] font-semibold text-slate-500 block truncate">
+                    {language === 'ta' ? 'இறுதி தொகை ÷ விற்பனை எடை' : 'Final company amt ÷ dispatched kg'}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-emerald-200/80 bg-gradient-to-b from-emerald-50/70 to-white p-4 shadow-2xs min-w-0">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-emerald-700 truncate">
+                      {language === 'ta' ? 'மொத்த வரவு' : 'TOTAL INCOME'}
+                    </span>
+                    <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-emerald-800 truncate">
+                    {formatINR(selectedBatchFinance.totalIncome)}
+                  </p>
+                  <span className="text-[10px] font-semibold text-slate-500 block truncate">
+                    {selectedBatchFinance.incomeCount} {language === 'ta' ? 'பதிவுகள்' : (selectedBatchFinance.incomeCount === 1 ? 'entry' : 'entries')}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-b from-amber-50/70 to-white p-4 shadow-2xs min-w-0">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-amber-700 truncate">
+                      {language === 'ta' ? 'மொத்த செலவு' : 'TOTAL EXPENSE'}
+                    </span>
+                    <TrendingDown className="h-4 w-4 text-amber-600 shrink-0" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-amber-900 truncate">
+                    {formatINR(selectedBatchFinance.totalExpense)}
+                  </p>
+                  <span className="text-[10px] font-semibold text-slate-500 block truncate">
+                    {selectedBatchFinance.expenseCount} {language === 'ta' ? 'பதிவுகள்' : (selectedBatchFinance.expenseCount === 1 ? 'entry' : 'entries')}
+                  </span>
+                </div>
+
+                <div className={`rounded-2xl border p-4 shadow-2xs min-w-0 ${selectedBatchFinance.netProfit < 0 ? 'border-rose-200 bg-gradient-to-b from-rose-50/80 to-white' : 'border-purple-200 bg-gradient-to-b from-purple-50/80 to-white'}`}>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className={`text-[10px] sm:text-xs font-black uppercase tracking-wider truncate ${selectedBatchFinance.netProfit < 0 ? 'text-rose-700' : 'text-purple-700'}`}>
+                      {selectedBatchFinance.netProfit < 0 ? (language === 'ta' ? 'நிகர இழப்பு' : 'NET LOSS') : (language === 'ta' ? 'நிகர லாபம்' : 'OUR PROFIT')}
+                    </span>
+                    <IndianRupee className={`h-4 w-4 shrink-0 ${selectedBatchFinance.netProfit < 0 ? 'text-rose-600' : 'text-purple-600'}`} />
+                  </div>
+                  <p className={`mt-2 text-2xl font-black truncate ${selectedBatchFinance.netProfit < 0 ? 'text-rose-700' : 'text-purple-900'}`}>
+                    {formatINR(selectedBatchFinance.netProfit)}
+                  </p>
+                  <span className="text-[10px] font-semibold text-slate-500 block truncate">
+                    {selectedBatchFinance.profitPerKg !== null ? `${formatINR(selectedBatchFinance.profitPerKg, true)} / kg` : (language === 'ta' ? 'வரவு − செலவு' : 'Income − Expense')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Selected Batch Financial Breakdown Charts */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                {/* Single Batch Income vs Expense vs Profit Chart */}
+                <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700">
+                        <Wallet className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                          {language === 'ta'
+                            ? `வரவு, செலவு & லாபம் (${selectedBatch?.batchNumber})`
+                            : `Income, Expense & Profit (${selectedBatch?.batchNumber})`}
+                        </h2>
+                        <p className="text-[11px] font-semibold text-slate-400">
+                          {language === 'ta'
+                            ? `நிறுவன இறுதி தொகை: ${formatINR(selectedBatchFinance.companyAmount)} | விற்பனை எடை: ${selectedBatchFinance.totalWeightKg.toLocaleString()} kg`
+                            : `Company Final Amt: ${formatINR(selectedBatchFinance.companyAmount)} | Dispatched: ${selectedBatchFinance.totalWeightKg.toLocaleString()} kg`}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded-xl bg-emerald-50 border border-emerald-100 px-2.5 py-1 text-xs font-black text-emerald-800">
+                      ₹
+                    </span>
+                  </div>
+                  <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={[
+                          { label: language === 'ta' ? 'மொத்த வரவு' : 'Total Income', amount: selectedBatchFinance.totalIncome },
+                          { label: language === 'ta' ? 'மொத்த செலவு' : 'Total Expense', amount: selectedBatchFinance.totalExpense },
+                          { label: language === 'ta' ? 'நிகர லாபம்' : 'Final Profit', amount: selectedBatchFinance.netProfit }
+                        ]}
+                        margin={{ top: 10, right: 16, left: 8, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+                        <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#475569', fontWeight: 700 }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`} />
+                        <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="3 3" />
+                        <Tooltip content={<FinanceTooltip language={language} />} />
+                        <Bar dataKey="amount" name={language === 'ta' ? 'தொகை' : 'Amount'} radius={[8, 8, 0, 0]} maxBarSize={68}>
+                          <Cell fill="#10b981" />
+                          <Cell fill="#f59e0b" />
+                          <Cell fill={selectedBatchFinance.netProfit < 0 ? '#e11d48' : '#7c3aed'} />
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Single Batch Expense Breakdown by Category */}
+                <div className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="rounded-xl bg-amber-100 p-2 text-amber-800">
+                        <TrendingDown className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                          {language === 'ta'
+                            ? `செலவு பிரிவு விவரம் (${selectedBatch?.batchNumber})`
+                            : `Expense by Category (${selectedBatch?.batchNumber})`}
+                        </h2>
+                        <p className="text-[11px] font-semibold text-slate-400">
+                          {language === 'ta' ? 'பிரிவு வாரியாக செலவு தொகை' : 'Spending breakdown across categories'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded-xl bg-amber-50 border border-amber-100 px-2.5 py-1 text-xs font-black text-amber-800">
+                      ₹
+                    </span>
+                  </div>
+                  {selectedBatchExpenseCategories.length === 0 ? (
+                    <div className="flex h-72 items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-400">
+                      {language === 'ta' ? 'செலவு பதிவுகள் இல்லை.' : 'No expense entries recorded for this batch yet.'}
+                    </div>
+                  ) : (
+                    <div className="h-72 w-full pt-2 outline-none focus:outline-none select-none [&_*]:outline-none">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={selectedBatchExpenseCategories} margin={{ top: 10, right: 16, left: 8, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" opacity={0.7} />
+                          <XAxis dataKey="category" tick={{ fontSize: 11, fill: '#475569', fontWeight: 700 }} axisLine={false} tickLine={false} />
+                          <YAxis tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`} />
+                          <Tooltip content={<FinanceTooltip language={language} />} />
+                          <Bar dataKey="amount" fill="#f59e0b" name={language === 'ta' ? 'செலவு' : 'Expense'} radius={[8, 8, 0, 0]} maxBarSize={52} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : chartData.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 p-12 text-center text-slate-400 font-medium text-xs">
               {language === 'ta' ? 'பகுப்பாய்வு வரைபடங்களைக் காட்ட இந்தத் தொகுதிக்கு பதிவுகள் எதுவும் இல்லை.' : 'No daily record history available for this batch to render analytics graphs.'}
             </div>
@@ -671,6 +1158,8 @@ export const ReportsPage = () => {
       {/* VIEW 2: BATCH PERFORMANCE COMPARISON (ALL BATCHES) */}
       {viewMode === 'comparison' && (
         <div className="space-y-6">
+          {reportSection === 'operations' && (
+          <>
           {/* Top 4 Combined Summary KPI Cards Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {/* Card 1: Total Dispatched Birds */}
@@ -962,6 +1451,110 @@ export const ReportsPage = () => {
             </div>
           </div>
         </div>
+        </>
+        )}
+
+        {/* Overall Income & Expense Summary + 5 Financial Comparison Graphs */}
+        {reportSection === 'finance' && (
+        <div className="pt-1 space-y-5">
+          <div className="flex items-center gap-2.5 border-b border-slate-200/80 pb-3">
+            <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700 shrink-0">
+              <Wallet className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-slate-900">
+                {language === 'ta' ? 'ஒட்டுமொத்த வரவு, செலவு & லாபப் பகுப்பாய்வு' : 'Overall Income, Expense & Profit Comparison'}
+              </h2>
+              <p className="text-[11px] font-semibold text-slate-500">
+                {language === 'ta'
+                  ? 'கிலோ விலை நிறுவனம் வழங்கிய இறுதி தொகையிலிருந்து மட்டும் கணக்கிடப்படுகிறது'
+                  : 'Company price per kg is calculated strictly from "Final Amount Given by Company" ÷ dispatched net kg'}
+              </p>
+            </div>
+          </div>
+
+          {/* 5 Overall Financial KPI Cards */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="rounded-2xl border border-emerald-200/80 bg-gradient-to-b from-emerald-50/70 to-white p-4 shadow-2xs min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 truncate">
+                  {language === 'ta' ? 'மொத்த வரவு' : 'OVERALL INCOME'}
+                </span>
+                <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
+              </div>
+              <p className="mt-2 text-lg sm:text-xl font-black text-emerald-800 truncate">
+                {formatINR(summaryTotals.overallIncome)}
+              </p>
+              <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                {language === 'ta' ? 'அனைத்து தொகுதிகள்' : 'All batches combined'}
+              </span>
+            </div>
+
+            <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-b from-amber-50/70 to-white p-4 shadow-2xs min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-700 truncate">
+                  {language === 'ta' ? 'மொத்த செலவு' : 'OVERALL EXPENSE'}
+                </span>
+                <TrendingDown className="h-4 w-4 text-amber-600 shrink-0" />
+              </div>
+              <p className="mt-2 text-lg sm:text-xl font-black text-amber-900 truncate">
+                {formatINR(summaryTotals.overallExpense)}
+              </p>
+              <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                {language === 'ta' ? 'அனைத்து செலவுகள்' : 'All batch expenses'}
+              </span>
+            </div>
+
+            <div className={`rounded-2xl border p-4 shadow-2xs min-w-0 ${summaryTotals.overallProfit < 0 ? 'border-rose-200 bg-gradient-to-b from-rose-50/80 to-white' : 'border-purple-200 bg-gradient-to-b from-purple-50/80 to-white'}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className={`text-[10px] font-black uppercase tracking-wider truncate ${summaryTotals.overallProfit < 0 ? 'text-rose-700' : 'text-purple-700'}`}>
+                  {summaryTotals.overallProfit < 0 ? (language === 'ta' ? 'மொத்த இழப்பு' : 'OVERALL LOSS') : (language === 'ta' ? 'மொத்த லாபம்' : 'OVERALL PROFIT')}
+                </span>
+                <IndianRupee className={`h-4 w-4 shrink-0 ${summaryTotals.overallProfit < 0 ? 'text-rose-600' : 'text-purple-600'}`} />
+              </div>
+              <p className={`mt-2 text-lg sm:text-xl font-black truncate ${summaryTotals.overallProfit < 0 ? 'text-rose-700' : 'text-purple-900'}`}>
+                {formatINR(summaryTotals.overallProfit)}
+              </p>
+              <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                {language === 'ta' ? 'வரவு − செலவு' : 'Income − Expense'}
+              </span>
+            </div>
+
+            <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-b from-sky-50/70 to-white p-4 shadow-2xs min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-sky-700 truncate">
+                  {language === 'ta' ? 'சராசரி கிலோ விலை' : 'AVG PRICE / KG'}
+                </span>
+                <Scale className="h-4 w-4 text-sky-600 shrink-0" />
+              </div>
+              <p className="mt-2 text-lg sm:text-xl font-black text-slate-900 truncate">
+                {summaryTotals.overallCompanyPricePerKg !== null ? formatINR(summaryTotals.overallCompanyPricePerKg, true) : '—'}
+              </p>
+              <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                {language === 'ta' ? 'நிறுவன தொகை மட்டும்' : 'Company amt only'}
+              </span>
+            </div>
+
+            <div className={`rounded-2xl border p-4 shadow-2xs min-w-0 col-span-2 lg:col-span-1 ${summaryTotals.overallProfitPerKg !== null && summaryTotals.overallProfitPerKg < 0 ? 'border-rose-200 bg-gradient-to-b from-rose-50/75 to-white' : 'border-cyan-200/80 bg-gradient-to-b from-cyan-50/75 to-white'}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className={`text-[10px] font-black uppercase tracking-wider truncate ${summaryTotals.overallProfitPerKg !== null && summaryTotals.overallProfitPerKg < 0 ? 'text-rose-700' : 'text-cyan-700'}`}>
+                  {language === 'ta' ? 'ஒரு கிலோ லாபம்' : 'AVG PROFIT / KG'}
+                </span>
+                <Activity className={`h-4 w-4 shrink-0 ${summaryTotals.overallProfitPerKg !== null && summaryTotals.overallProfitPerKg < 0 ? 'text-rose-600' : 'text-cyan-600'}`} />
+              </div>
+              <p className={`mt-2 text-lg sm:text-xl font-black truncate ${summaryTotals.overallProfitPerKg !== null && summaryTotals.overallProfitPerKg < 0 ? 'text-rose-700' : 'text-cyan-900'}`}>
+                {summaryTotals.overallProfitPerKg !== null ? formatINR(summaryTotals.overallProfitPerKg, true) : '—'}
+              </p>
+              <span className="text-[10px] font-semibold text-slate-500 truncate block">
+                {language === 'ta' ? 'மொத்த லாபம் ÷ எடை' : 'Net profit ÷ kg'}
+              </span>
+            </div>
+          </div>
+
+          {/* 5 Financial Comparison Graphs Grid */}
+          {financialComparisonCharts}
+        </div>
+        )}
       </div>
       )}
     </div>

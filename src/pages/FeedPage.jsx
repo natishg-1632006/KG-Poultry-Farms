@@ -4,7 +4,11 @@ import { useLanguage } from '../context/LanguageContext';
 import { dbGetBatches, dbGetFeedArrivals, dbGetDailyRecords, dbAddFeedArrival, dbDeleteFeedArrival, dbLogAuditEvent } from '../services/dbService';
 import { formatFeedStock, bagsToKg, kgToBags } from '../utils/calculations';
 import { KG_PER_BAG } from '../constants/companyTargets';
-import { StatCard } from '../components/common/StatCard';
+import { DashboardKpiCard } from '../components/common/DashboardKpiCard';
+import totalFeedBadge from '../assets/kpi/total-feed-badge.jpg';
+import prestarterBadge from '../assets/kpi/prestarter-badge.jpg';
+import feedBadge from '../assets/kpi/feed-badge.jpg';
+import finisherBadge from '../assets/kpi/finisher-badge.jpg';
 import { Modal } from '../components/common/Modal';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Package, Wheat, Truck, Save, CheckCircle2, Edit, Trash2, Layers, Plus, Minus, Eye, User, Calendar, FileText, RotateCcw, AlertCircle } from 'lucide-react';
@@ -337,53 +341,69 @@ export const FeedPage = () => {
         </div>
       )}
 
-      {/* KPI Stock Cards in Bags */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
+      {/* KPI Stock Cards in Bags (2 rows x 2 columns on desktop) */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <DashboardKpiCard
+          eyebrow={language === 'ta' ? 'முதன்மை இருப்பு' : 'MASTER INVENTORY'}
           title={language === 'ta' ? 'மொத்த தீவன இருப்பு' : 'Total Feed Stock'}
-          value={`${totalAvailableBags} Bags`}
-          valueLabel={language === 'ta' ? 'மொத்தக் கையிருப்பு' : 'Total Available Stock'}
-          availableValue={`${totalAvailableBags} Bags`}
-          consumedValue={`${totalConsumedBags} Bags`}
-          arrivedValue={`${totalArrivedBags} Bags`}
-          subtext={totalReturnedBags > 0 ? (language === 'ta' ? `மொத்தம் • ${totalReturnedBags} திரும்பியது` : `Total • ${totalReturnedBags} Returned`) : (language === 'ta' ? 'அனைத்து வகைகளும் அடங்கிய மொத்த இருப்பு' : 'All feed categories combined')}
+          badgeText={language === 'ta' ? 'மொத்தம்' : 'Master'}
           icon={Wheat}
-          color="purple"
+          iconImage={totalFeedBadge}
+          theme="purple"
           highlighted={true}
-          badgeText={language === 'ta' ? 'முதன்மை இருப்பு' : 'Master Stock'}
+          statsBreakdown={[
+            { label: t('available') || 'Available', value: `${totalAvailableBags} Bags`, labelColor: 'text-purple-700', valueColor: 'text-purple-950' },
+            { label: t('consumed') || 'Consumed', value: `${totalConsumedBags} Bags`, labelColor: 'text-amber-600', valueColor: 'text-slate-900' },
+            { label: t('arrived') || 'Arrived', value: `${totalArrivedBags} Bags`, labelColor: 'text-blue-600', valueColor: 'text-slate-900' }
+          ]}
+          footerPill={
+            totalReturnedBags > 0
+              ? (language === 'ta' ? `${totalReturnedBags} திரும்பியது` : `${totalReturnedBags} Returned`)
+              : (language === 'ta' ? `${totalAvailableBags} பைகள் இருப்பு` : `${totalAvailableBags} Bags Available`)
+          }
+          footerRight={language === 'ta' ? 'அனைத்து வகைகளும்' : 'All categories combined'}
         />
-        <StatCard
+        <DashboardKpiCard
+          eyebrow={language === 'ta' ? 'வகை 1 • முன்னுரிமை' : 'CATEGORY 1 • PRIORITY'}
           title={t('preStarterStock')}
-          value={`${preAvailableBags} Bags`}
-          valueLabel="Available Stock"
-          availableValue={`${preAvailableBags} Bags`}
-          consumedValue={`${preConsumedBags} Bags`}
-          arrivedValue={`${preArrivedBags} Bags`}
-          subtext={`${t('firstDeductionPriority')}${preReturnedBags > 0 ? ` • ${preReturnedBags} ${t('returned')}` : ''}`}
           icon={Package}
-          color="blue"
+          iconImage={prestarterBadge}
+          theme="sky"
+          statsBreakdown={[
+            { label: t('available') || 'Available', value: `${preAvailableBags} Bags`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
+            { label: t('consumed') || 'Consumed', value: `${preConsumedBags} Bags`, labelColor: 'text-amber-600', valueColor: 'text-slate-900' },
+            { label: t('arrived') || 'Arrived', value: `${preArrivedBags} Bags`, labelColor: 'text-blue-600', valueColor: 'text-slate-900' }
+          ]}
+          footerPill={preReturnedBags > 0 ? `${preReturnedBags} ${t('returned')}` : t('firstDeductionPriority')}
+          footerRight={language === 'ta' ? `இருப்பு: ${preAvailableBags} பைகள்` : `${preAvailableBags} / ${preArrivedBags} Bags`}
         />
-        <StatCard
+        <DashboardKpiCard
+          eyebrow={language === 'ta' ? 'வகை 2 • வளர்ச்சி' : 'CATEGORY 2 • GROWER'}
           title={t('starterStock')}
-          value={`${starterAvailableBags} Bags`}
-          valueLabel="Available Stock"
-          availableValue={`${starterAvailableBags} Bags`}
-          consumedValue={`${starterConsumedBags} Bags`}
-          arrivedValue={`${starterArrivedBags} Bags`}
-          subtext={`${t('secondDeductionPriority')}${starterReturnedBags > 0 ? ` • ${starterReturnedBags} ${t('returned')}` : ''}`}
           icon={Package}
-          color="teal"
+          iconImage={feedBadge}
+          theme="teal"
+          statsBreakdown={[
+            { label: t('available') || 'Available', value: `${starterAvailableBags} Bags`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
+            { label: t('consumed') || 'Consumed', value: `${starterConsumedBags} Bags`, labelColor: 'text-amber-600', valueColor: 'text-slate-900' },
+            { label: t('arrived') || 'Arrived', value: `${starterArrivedBags} Bags`, labelColor: 'text-blue-600', valueColor: 'text-slate-900' }
+          ]}
+          footerPill={starterReturnedBags > 0 ? `${starterReturnedBags} ${t('returned')}` : t('secondDeductionPriority')}
+          footerRight={language === 'ta' ? `இருப்பு: ${starterAvailableBags} பைகள்` : `${starterAvailableBags} / ${starterArrivedBags} Bags`}
         />
-        <StatCard
+        <DashboardKpiCard
+          eyebrow={language === 'ta' ? 'வகை 3 • நிறைவு' : 'CATEGORY 3 • FINISHER'}
           title={t('finisherStock')}
-          value={`${finisherAvailableBags} Bags`}
-          valueLabel="Available Stock"
-          availableValue={`${finisherAvailableBags} Bags`}
-          consumedValue={`${finisherConsumedBags} Bags`}
-          arrivedValue={`${finisherArrivedBags} Bags`}
-          subtext={`${t('thirdDeductionPriority')}${finisherReturnedBags > 0 ? ` • ${finisherReturnedBags} ${t('returned')}` : ''}`}
           icon={Package}
-          color="orange"
+          iconImage={finisherBadge}
+          theme="amber"
+          statsBreakdown={[
+            { label: t('available') || 'Available', value: `${finisherAvailableBags} Bags`, labelColor: 'text-emerald-600', valueColor: 'text-slate-900' },
+            { label: t('consumed') || 'Consumed', value: `${finisherConsumedBags} Bags`, labelColor: 'text-amber-600', valueColor: 'text-slate-900' },
+            { label: t('arrived') || 'Arrived', value: `${finisherArrivedBags} Bags`, labelColor: 'text-blue-600', valueColor: 'text-slate-900' }
+          ]}
+          footerPill={finisherReturnedBags > 0 ? `${finisherReturnedBags} ${t('returned')}` : t('thirdDeductionPriority')}
+          footerRight={language === 'ta' ? `இருப்பு: ${finisherAvailableBags} பைகள்` : `${finisherAvailableBags} / ${finisherArrivedBags} Bags`}
         />
       </div>
 

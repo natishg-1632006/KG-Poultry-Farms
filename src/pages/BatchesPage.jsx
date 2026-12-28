@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { dbGetBatches, dbSaveBatch, dbDeleteBatch, dbGetUsers, dbLogAuditEvent, dbSubscribeToBatches, dbForceSyncAll } from '../services/dbService';
 import { syncDailyDataEntryReminders, syncFarmWeatherAndLightingAlerts } from '../services/notificationService';
-import { generateBatchNumber, generateBatchName } from '../utils/calculations';
+import { generateBatchNumber, generateBatchName, addDaysToDateStr, getBatchStartDate } from '../utils/calculations';
 import { Modal } from '../components/common/Modal';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Badge } from '../components/common/Badge';
@@ -48,11 +48,14 @@ export const BatchesPage = () => {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState(null);
+  const [formError, setFormError] = useState('');
+  const [startDateTouched, setStartDateTouched] = useState(false);
 
   const [formData, setFormData] = useState({
     batchNumber: '',
     batchName: '',
     chickArrivalDate: new Date().toISOString().split('T')[0],
+    startDate: addDaysToDateStr(new Date().toISOString().split('T')[0], 1),
     initialChickCount: 5000,
     assignedFarmerId: '',
     assignedFarmerName: '',
@@ -101,12 +104,16 @@ export const BatchesPage = () => {
 
   const handleOpenCreateModal = () => {
     setSelectedBatch(null);
+    setFormError('');
+    setStartDateTouched(false);
     const nextNum = generateBatchNumber(batches);
     const nextName = generateBatchName(batches);
+    const todayIso = new Date().toISOString().split('T')[0];
     setFormData({
       batchNumber: nextNum,
       batchName: nextName,
-      chickArrivalDate: new Date().toISOString().split('T')[0],
+      chickArrivalDate: todayIso,
+      startDate: addDaysToDateStr(todayIso, 1),
       initialChickCount: 5000,
       assignedFarmerId: 'kg-poultry-farms-user',
       assignedFarmerName: 'KG Poultry Farms',
@@ -119,10 +126,13 @@ export const BatchesPage = () => {
 
   const handleOpenEditModal = (batch) => {
     setSelectedBatch(batch);
+    setFormError('');
+    setStartDateTouched(true);
     setFormData({
       batchNumber: batch.batchNumber,
       batchName: batch.batchName,
       chickArrivalDate: batch.chickArrivalDate,
+      startDate: getBatchStartDate(batch) || '',
       initialChickCount: batch.initialChickCount,
       assignedFarmerId: 'kg-poultry-farms-user',
       assignedFarmerName: 'KG Poultry Farms',
@@ -145,6 +155,22 @@ export const BatchesPage = () => {
 
   const handleSaveBatch = async (e) => {
     e.preventDefault();
+    setFormError('');
+
+    if (!formData.startDate) {
+      setFormError(language === 'ta' ? 'தொடக்கத் தேதியைத் தேர்ந்தெடுக்கவும்.' : 'Please select a batch start date for daily records.');
+      return;
+    }
+
+    if (formData.chickArrivalDate && formData.startDate < formData.chickArrivalDate) {
+      setFormError(
+        language === 'ta'
+          ? 'தொடக்கத் தேதி குஞ்சுகள் வந்த தேதியை விட முந்தையதாக இருக்க முடியாது.'
+          : 'Start date cannot be earlier than the chick arrival date.'
+      );
+      return;
+    }
+
     try {
       const batchData = {
         ...formData,
@@ -403,7 +429,12 @@ export const BatchesPage = () => {
                 <div className="grid grid-cols-2 gap-2 text-xs sm:text-sm">
                   <div className="bg-white p-2.5 rounded-xl border border-slate-100 space-y-0.5">
                     <span className="text-[10px] sm:text-[11px] uppercase font-black tracking-wider text-slate-400 block">{t('arrivalDate')}</span>
-                    <span className="font-bold text-slate-800 text-xs sm:text-sm">{b.chickArrivalDate}</span>
+                    <span className="font-bold text-slate-800 text-xs sm:text-sm block">{b.chickArrivalDate}</span>
+                    {getBatchStartDate(b) && (
+                      <span className="block text-[10px] font-bold text-emerald-700">
+                        {language === 'ta' ? 'தொடக்கம்' : 'Start'}: {getBatchStartDate(b)}
+                      </span>
+                    )}
                   </div>
                   <div className="bg-white p-2.5 rounded-xl border border-slate-100 space-y-0.5">
                     <span className="text-[10px] sm:text-[11px] uppercase font-black tracking-wider text-slate-400 block">{t('chicksInitRem')}</span>
@@ -496,7 +527,14 @@ export const BatchesPage = () => {
                       <div className="font-extrabold text-slate-900 text-xs sm:text-sm">{b.batchNumber}</div>
                       <div className="text-[11px] text-slate-500 font-medium">{b.batchName}</div>
                     </td>
-                    <td className="py-3 px-2 text-slate-700 font-semibold">{b.chickArrivalDate}</td>
+                    <td className="py-3 px-2 text-slate-700 font-semibold">
+                      <div>{b.chickArrivalDate}</div>
+                      {getBatchStartDate(b) && (
+                        <div className="text-[11px] font-bold text-emerald-700">
+                          {language === 'ta' ? 'தொடக்கம்' : 'Start'}: {getBatchStartDate(b)}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-2">
                       <span className="font-extrabold text-slate-900">{b.initialChickCount}</span>
                       <span className="text-slate-400"> / </span>
@@ -570,6 +608,13 @@ export const BatchesPage = () => {
         title={selectedBatch ? (language === 'ta' ? `தொகுதி ${selectedBatch.batchNumber} ஐத் திருத்தவும்` : `Edit Batch ${selectedBatch.batchNumber}`) : (language === 'ta' ? 'புதிய பிராய்லர் தொகுதி உருவாக்கவும்' : 'Create New Broiler Batch')}
       >
         <form onSubmit={handleSaveBatch} className="space-y-4">
+          {formError && (
+            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">{language === 'ta' ? 'தொகுதி எண் (தானியங்கி)' : 'Batch Number (Auto)'}</label>
@@ -598,21 +643,51 @@ export const BatchesPage = () => {
               <label className="block text-xs font-bold text-slate-700 mb-1">{language === 'ta' ? 'வந்த தேதி *' : 'Chick Arrival Date *'}</label>
               <CustomDatePicker
                 value={formData.chickArrivalDate}
-                onChange={(dStr) => setFormData({ ...formData, chickArrivalDate: dStr })}
+                onChange={(dStr) => {
+                  setFormError('');
+                  setFormData(prev => {
+                    const shouldAutoUpdateStart = !selectedBatch && !startDateTouched;
+                    const nextStart = shouldAutoUpdateStart
+                      ? addDaysToDateStr(dStr, 1)
+                      : (prev.startDate && prev.startDate < dStr ? dStr : prev.startDate);
+                    return { ...prev, chickArrivalDate: dStr, startDate: nextStart };
+                  });
+                }}
                 loggedDates={batches.map(b => b.chickArrivalDate)}
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">{language === 'ta' ? 'ஆரம்ப எண்ணிக்கை *' : 'Initial Chick Count *'}</label>
-              <input
-                type="number"
-                required
-                min="1"
-                value={formData.initialChickCount}
-                onChange={(e) => setFormData({ ...formData, initialChickCount: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-hidden"
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {language === 'ta' ? 'தொடக்கத் தேதி (நாள் 1 பதிவு) *' : 'Start Date (Daily Records Day 1) *'}
+              </label>
+              <CustomDatePicker
+                value={formData.startDate}
+                min={formData.chickArrivalDate || undefined}
+                onChange={(dStr) => {
+                  setFormError('');
+                  setStartDateTouched(true);
+                  setFormData(prev => ({ ...prev, startDate: dStr }));
+                }}
+                loggedDates={formData.startDate ? [formData.startDate] : []}
               />
+              <p className="mt-1 text-[10px] font-semibold text-emerald-700">
+                {language === 'ta'
+                  ? 'தினசரி பண்ணைப் பதிவுகள் இந்தத் தேதியிலிருந்து (நாள் 1) தொடங்கும்.'
+                  : 'Daily farm records will start from this date (Day 1).'}
+              </p>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">{language === 'ta' ? 'ஆரம்ப எண்ணிக்கை *' : 'Initial Chick Count *'}</label>
+            <input
+              type="number"
+              required
+              min="1"
+              value={formData.initialChickCount}
+              onChange={(e) => setFormData({ ...formData, initialChickCount: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-hidden"
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

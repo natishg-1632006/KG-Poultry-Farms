@@ -46,3 +46,6 @@ export const MEDICINE_UNITS = ['g', 'kg', 'ml', 'Liter'];
 
 export const KG_PER_BAG = 70;
 
+export const CFCR_STANDARD_WEIGHT_KG = 2.0;
+export const CFCR_CORRECTION_FACTOR = 0.25;
+
