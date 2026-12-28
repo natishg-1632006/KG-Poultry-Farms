@@ -154,3 +154,42 @@ jobs:
               console.log("Updated Firebase webUpdate:", payload);
             })();
           '
+
+      - name: Sync version files back to repo
+        env:
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const code = process.env.VERSION_CODE;
+            const name = process.env.VERSION_NAME;
+
+            // 1. Update package.json
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = name;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+
+            // 2. Update src/constants/appVersion.js
+            let appVer = fs.readFileSync("src/constants/appVersion.js", "utf8");
+            appVer = appVer
+              .replace(/APP_VERSION_CODE\s*=\s*\d+/, `APP_VERSION_CODE = ${code}`)
+              .replace(/APP_VERSION_NAME\s*=\s*[\x27"][^\x27"]*[\x27"]/, `APP_VERSION_NAME = \x27${name}\x27`);
+            fs.writeFileSync("src/constants/appVersion.js", appVer);
+
+            // 3. Update android/app/build.gradle
+            let gradle = fs.readFileSync("android/app/build.gradle", "utf8");
+            gradle = gradle
+              .replace(/versionCode\s+\d+/, `versionCode ${code}`)
+              .replace(/versionName\s+"[^"]*"/, `versionName "${name}"`);
+            fs.writeFileSync("android/app/build.gradle", gradle);
+          '
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json src/constants/appVersion.js android/app/build.gradle
+          if git diff --cached --quiet; then
+            echo "Version files already up to date."
+          else
+            git commit -m "chore: sync version to v$VERSION_NAME (code $VERSION_CODE) [skip ci]"
+            git push origin HEAD:main
+          fi
