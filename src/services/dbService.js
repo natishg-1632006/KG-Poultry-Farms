@@ -1319,6 +1319,10 @@ export async function dbGetBatchFinances(batchId, forceCloud = false) {
   const cached = hasBatchKey ? mergeFinanceWithPending(batchId, rawCached) : [];
 
   const syncFromCloud = async () => {
+    if (IS_TEST_ENV) {
+      const localRaw = getLocalDB()?.batchFinances?.[batchId];
+      return mergeFinanceWithPending(batchId, localRaw);
+    }
     try {
       const snap = await cloudGet(`batchFinances/${batchId}`);
       const cloudList = snap.exists() ? normalizeFinanceList(snap.val()) : [];
