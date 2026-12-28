@@ -5,6 +5,7 @@ import { Browser } from '@capacitor/browser';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { Download, Sparkles, ShieldCheck, ArrowRight, RefreshCw, AlertCircle, Zap } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
 import { dbGetAppVersionConfig, dbGetWebUpdateConfig } from '../../services/dbService';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../../constants/appVersion';
 import { evaluateBestUpdate, resolveActiveWebVersionCode } from '../../utils/appUpdate';
@@ -26,6 +27,7 @@ export function getDisplayAppVersion() {
 
 export const AppUpdateModal = () => {
   const { language } = useLanguage();
+  const { userProfile } = useAuth();
   const location = useLocation();
   const [updateInfo, setUpdateInfo] = useState(null);
   const [currentVersionName, setCurrentVersionName] = useState(getDisplayAppVersion());
@@ -103,8 +105,8 @@ export const AppUpdateModal = () => {
     };
   }, []);
 
-  // Never interrupt the login screen; show the update popup once the user is signed in
-  if (!updateInfo || location.pathname === '/login') return null;
+  // Never interrupt the login screen; show the update popup only after the user is signed in
+  if (!updateInfo || !userProfile || location.pathname === '/login') return null;
 
   const isLiveUpdate = updateInfo.mode === 'live';
 
