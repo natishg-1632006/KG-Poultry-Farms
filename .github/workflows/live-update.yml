@@ -80,7 +80,8 @@ jobs:
               }
 
               const nextCode = Math.max(baseNativeCode, remoteCode) + 1;
-              const versionName = `${pkg.version}.${nextCode}`;
+              const baseSemver = String(pkg.version || "1.0.0").split(".").slice(0, 3).join(".");
+              const versionName = `${baseSemver}.${nextCode}`;
               const tag = `live-v${versionName}`;
               const zipName = `kg-web-v${versionName}.zip`;
 

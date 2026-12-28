@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
@@ -25,6 +26,7 @@ export function getDisplayAppVersion() {
 
 export const AppUpdateModal = () => {
   const { language } = useLanguage();
+  const location = useLocation();
   const [updateInfo, setUpdateInfo] = useState(null);
   const [currentVersionName, setCurrentVersionName] = useState(getDisplayAppVersion());
   const [updating, setUpdating] = useState(false);
@@ -101,7 +103,8 @@ export const AppUpdateModal = () => {
     };
   }, []);
 
-  if (!updateInfo) return null;
+  // Never interrupt the login screen; show the update popup once the user is signed in
+  if (!updateInfo || location.pathname === '/login') return null;
 
   const isLiveUpdate = updateInfo.mode === 'live';
 
