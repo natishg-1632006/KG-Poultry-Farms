@@ -9,7 +9,8 @@ import { DashboardKpiCard } from '../components/common/DashboardKpiCard';
 import { Badge } from '../components/common/Badge';
 import { WeatherWidget } from '../components/common/WeatherWidget';
 import { BatchFinanceSummaryStrip } from '../components/finance/BatchFinanceSummaryStrip';
-import { HeartPulse, Wheat, Layers, AlertTriangle, Scale, TrendingUp, ChevronDown } from 'lucide-react';
+import CustomSelect from '../components/common/CustomSelect';
+import { HeartPulse, Wheat, Layers, AlertTriangle, Scale, TrendingUp } from 'lucide-react';
 import { LoadingSpinner } from '../components/common/LoadingSpinner';
 import chicksBadge from '../assets/kpi/chicks-badge.jpg';
 import feedBadge from '../assets/kpi/feed-badge.jpg';
@@ -245,24 +246,21 @@ export const FarmerDashboard = () => {
           </div>
         )}
 
-        {/* If NO Active Batch exists: Show a sleek, compact, elegant batch selector pill */}
+        {/* If NO Active Batch exists: Show themed CustomSelect batch selector pill */}
         {!hasLiveActiveBatch && assignedBatches.length > 0 && (
-          <div className="relative inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200/90 py-1 px-2 shadow-2xs shrink-0 max-w-[55%] sm:max-w-xs">
-            <Layers className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-            <div className="relative flex items-center min-w-0 flex-1">
-              <select
-                value={activeBatch?.id || ''}
-                onChange={(e) => loadFarmerData(e.target.value)}
-                className="appearance-none bg-transparent pr-4 pl-0 py-0.5 text-xs font-extrabold text-slate-800 focus:outline-hidden cursor-pointer w-full truncate"
-              >
-                {assignedBatches.map(b => (
-                  <option key={b.id} value={b.id} className="text-slate-900 font-semibold bg-white">
-                    {b.batchNumber} {b.batchName ? `• ${b.batchName}` : ''} ({b.status === 'Completed' ? (language === 'ta' ? 'முடிந்தது' : 'Done') : b.status})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-0 h-3 w-3 text-slate-400" />
-            </div>
+          <div className="inline-flex items-center gap-1.5 shrink-0 min-w-0 max-w-[62%] sm:max-w-xs">
+            <CustomSelect
+              value={activeBatch?.id || ''}
+              onChange={(e) => loadFarmerData(e.target.value)}
+              icon={Layers}
+              options={assignedBatches.map(b => ({
+                value: b.id,
+                label: `${b.batchNumber}${b.batchName ? ` • ${b.batchName}` : ''}`,
+                badge: b.status === 'Completed' ? (language === 'ta' ? 'முடிந்தது' : 'Done') : b.status
+              }))}
+              className="rounded-xl border-emerald-200/80 bg-white py-1.5 px-2.5 text-xs font-extrabold text-slate-800 shadow-2xs hover:border-emerald-400"
+              dropdownClassName="min-w-[230px]"
+            />
             {activeBatch && (
               <Badge variant={activeBatch.status} className="hidden sm:inline-flex shrink-0 text-[10px] px-1.5 py-0.5">
                 {activeBatch.status === 'Completed' ? (language === 'ta' ? 'முடிந்தது' : 'Done') : activeBatch.status}
